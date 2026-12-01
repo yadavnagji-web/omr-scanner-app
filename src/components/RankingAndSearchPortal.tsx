@@ -1,0 +1,602 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  Search,
+  Trophy,
+  Download,
+  RefreshCw,
+  FileSpreadsheet,
+  Award,
+  CheckCircle2,
+  AlertCircle,
+  Upload,
+  Loader2,
+  FileText,
+  Link2,
+  Copy,
+  Presentation
+} from 'lucide-react';
+import { omrApi, formatMarks } from '../services/omrApi';
+
+const APPS_SCRIPT_CODE = `function doPost(e) {
+  var data = JSON.parse(e.postData.contents);
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  var values = sheet.getDataRange().getValues();
+  var rollMap = {};
+  for (var i = 0; i < values.length; i++) {
+    var r = String(values[i][1]).trim();
+    if (r) rollMap[r] = i + 1;
+  }
+  var updated = 0;
+  (data.rows || []).forEach(function(item) {
+    var rowIdx = rollMap[String(item.roll_no).trim()] || item.row_index;
+    if (rowIdx && rowIdx >= 1) {
+      // ONLY updates Result columns N to T (14 to 20); existing data A to M is untouched!
+      sheet.getRange(rowIdx, 14, 1, 7).setValues([[
+        item.total_marks || 300,
+        item.marks !== undefined ? item.marks : "",
+        item.correct !== undefined ? item.correct : "",
+        item.wrong !== undefined ? item.wrong : "",
+        item.percentage !== undefined ? item.percentage : "",
+        item.rank !== undefined ? item.rank : "",
+        item.scan_status || "SCANNED"
+      ]]);
+      updated++;
+    }
+  });
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: updated }))
+    .setMimeType(ContentService.MimeType.JSON);
+}`;
+
+export const RankingAndSearchPortal: React.FC = () => {
+  const [sheetStatus, setSheetStatus] = useState<any>(null);
+  const [students, setStudents] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+
+  // Ranking & Toppers
+  const [generatingRank, setGeneratingRank] = useState(false);
+  const [toppersByLevel, setToppersByLevel] = useState<Record<string, any[]>>({});
+  const [topperPdfUrl, setTopperPdfUrl] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  // Search by Roll No
+  const [searchRoll, setSearchRoll] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchedStudent, setSearchedStudent] = useState<any>(null);
+  const [searchError, setSearchError] = useState<string | null>(null);
+
+  // Sheet Write Setup (Apps Script URL + Credentials)
+  const [showCredBox, setShowCredBox] = useState(false);
+  const [appsScriptInput, setAppsScriptInput] = useState('');
+  const [savingScript, setSavingScript] = useState(false);
+  const [uploadingCreds, setUploadingCreds] = useState(false);
+
+  // Dynamic Slide Template Link
+  const [slideUrl, setSlideUrl] = useState('');
+  const [savingSlide, setSavingSlide] = useState(false);
+
+  const publicResultUrl = `${window.location.origin}/?page=result`;
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [st, stuRes, slideInfo] = await Promise.all([
+        omrApi.getSheetStatus(),
+        omrApi.getSheetStudents(),
+        omrApi.getCertificateTemplateInfo().catch(() => null),
+      ]);
+      setSheetStatus(st);
+      if (st?.apps_script_url) setAppsScriptInput(st.apps_script_url);
+      if (slideInfo?.slide_url) setSlideUrl(slideInfo.slide_url);
+      setStudents(stuRes.students || []);
+
+      const grouped: Record<string, any[]> = {};
+      for (const s of stuRes.students || []) {
+        if (s.rank && [1, 2, 3].includes(Number(s.rank))) {
+          const lvl = s.level || 'DEFAULT';
+          if (!grouped[lvl]) grouped[lvl] = [];
+          grouped[lvl].push(s);
+        }
+      }
+      for (const lvl of Object.keys(grouped)) {
+        grouped[lvl].sort((a, b) => Number(a.rank) - Number(b.rank));
+      }
+      setToppersByLevel(grouped);
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleSyncSheet = async () => {
+    setSyncing(true);
+    setStatusMessage(null);
+    try {
+      const res = await omrApi.syncSheet();
+      setStatusMessage(`✅ Google Sheet से ${res.synced} छात्रों का डेटा सिंक हो गया (${res.source})।`);
+      await loadAll();
+    } catch (err: any) {
+      setStatusMessage(`❌ सिंक त्रुटि: ${err.message}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleGenerateRanking = async () => {
+    setGeneratingRank(true);
+    setStatusMessage(null);
+    try {
+      const res = await omrApi.generateRanking();
+      setToppersByLevel(res.toppers_by_level || {});
+      setTopperPdfUrl(res.topper_pdf_url);
+      const syncMsg = res.google_sheet_sync?.pushed
+        ? 'Google Sheet में भी रैंक अपडेट हो गई।'
+        : 'लोकल डेटाबेस में रैंक बन गई (Google Sheet में ऑटो-सेव हेतु ऊपर Apps Script URL या credentials.json सेट करें)।';
+      setStatusMessage(`🏆 ${res.total_ranked} छात्रों की रैंकिंग (${res.levels_count} Level) तैयार हो गई! ${syncMsg}`);
+      await loadAll();
+    } catch (err: any) {
+      setStatusMessage(`❌ रैंकिंग त्रुटि: ${err.message}`);
+    } finally {
+      setGeneratingRank(false);
+    }
+  };
+
+  const handleSearchRoll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchRoll.trim()) return;
+    setSearching(true);
+    setSearchError(null);
+    setSearchedStudent(null);
+    try {
+      const res = await omrApi.searchStudentByRoll(searchRoll.trim());
+      setSearchedStudent(res.student);
+    } catch (err: any) {
+      setSearchError(err.message || 'Roll No नहीं मिला।');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleSaveAppsScript = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingScript(true);
+    try {
+      await omrApi.setAppsScriptUrl(appsScriptInput);
+      setStatusMessage('✅ Google Apps Script URL सेव हो गया! अब हर स्कैन व रैंकिंग सीधे Google Sheet में अपडेट होगी।');
+      setShowCredBox(false);
+      await loadAll();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSavingScript(false);
+    }
+  };
+
+  const handleCredUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingCreds(true);
+    try {
+      const res = await omrApi.uploadGoogleCredentials(file);
+      setStatusMessage(`✅ Service Account (${res.service_account_email}) सेव हो गया! कृपया अपनी Google Sheet इस ईमेल पर Editor के रूप में Share करें।`);
+      setShowCredBox(false);
+      await loadAll();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setUploadingCreds(false);
+    }
+  };
+
+  const handleSaveSlideTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!slideUrl.trim()) return;
+    setSavingSlide(true);
+    try {
+      const res = await omrApi.setCertificateTemplate(slideUrl.trim());
+      setSlideUrl(res.slide_url);
+      setStatusMessage('✅ नया Google Slide Certificate टेम्पलेट सफलतापूर्वक अपडेट हो गया!');
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSavingSlide(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5 max-w-6xl mx-auto">
+      {/* Top Google Sheet & Action Bar */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 bg-emerald-600 text-white rounded-xl flex-shrink-0">
+              <FileSpreadsheet className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base sm:text-lg font-black text-slate-900">
+                Google Sheet रिजल्ट, रैंकिंग व सर्टिफिकेट पोर्टल
+              </h2>
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                {sheetStatus?.write_enabled ? (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-800">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Live Google Sheet Write Active ({sheetStatus.write_method})
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => setShowCredBox(!showCredBox)}
+                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 text-amber-800 hover:bg-amber-200 transition"
+                  >
+                    <AlertCircle className="w-3.5 h-3.5" /> Google Sheet में डेटा भेजने के लिए Setup करें (Click)
+                  </button>
+                )}
+                <span className="text-xs text-slate-500 font-semibold">
+                  कुल छात्र: {students.length}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleSyncSheet}
+              disabled={syncing}
+              className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 transition"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+              Sync Sheet
+            </button>
+
+            <button
+              onClick={handleGenerateRanking}
+              disabled={generatingRank}
+              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white font-black text-xs shadow flex items-center gap-1.5 transition"
+            >
+              {generatingRank ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trophy className="w-4 h-4" />}
+              Generate Result & Ranking
+            </button>
+
+            {(topperPdfUrl || Object.keys(toppersByLevel).length > 0) && (
+              <a
+                href={topperPdfUrl || '/uploads/topper_list_all_levels.pdf'}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs shadow flex items-center gap-1.5 transition"
+              >
+                <FileText className="w-4 h-4" />
+                Topper List PDF
+              </a>
+            )}
+          </div>
+        </div>
+
+        {statusMessage && (
+          <div className="bg-blue-50 border border-blue-200 text-blue-900 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold">
+            {statusMessage}
+          </div>
+        )}
+
+        {showCredBox && (
+          <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-xs text-amber-950 space-y-3">
+            <div className="font-black text-sm">Google Sheet में डेटा भेजने के 2 आसान तरीके (पुराना डेटा A:M सुरक्षित रहेगा):</div>
+            <div className="bg-white rounded-xl p-3 border border-amber-200 space-y-2">
+              <div className="font-bold text-slate-900">तरीका 1 (सबसे आसान — Google Apps Script Web App):</div>
+              <ol className="list-decimal pl-5 space-y-1 text-slate-700">
+                <li>अपनी Google Sheet खोलें ➔ <b>Extensions &gt; Apps Script</b> पर जाएं।</li>
+                <li>नीचे दिया कोड पेस्ट करके <b>Deploy &gt; New Deployment &gt; Web app</b> (Who has access: <b>Anyone</b>) पर Deploy करें।</li>
+                <li>मिला हुआ Web App URL नीचे पेस्ट करें:</li>
+              </ol>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => { navigator.clipboard.writeText(APPS_SCRIPT_CODE); alert('Apps Script कोड कॉपी हो गया!'); }}
+                  className="px-3 py-1.5 bg-slate-800 text-white rounded-lg font-bold text-xs flex items-center gap-1"
+                >
+                  <Copy className="w-3.5 h-3.5" /> Apps Script Code कॉपी करें
+                </button>
+              </div>
+              <form onSubmit={handleSaveAppsScript} className="flex flex-col sm:flex-row gap-2 pt-1">
+                <input
+                  type="url"
+                  value={appsScriptInput}
+                  onChange={(e) => setAppsScriptInput(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold"
+                />
+                <button
+                  type="submit"
+                  disabled={savingScript}
+                  className="px-4 py-2 bg-emerald-600 text-white rounded-lg font-bold text-xs"
+                >
+                  {savingScript ? 'Saving...' : 'Save URL'}
+                </button>
+              </form>
+            </div>
+
+            <div className="bg-white rounded-xl p-3 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="font-bold text-slate-900">तरीका 2 (Service Account `credentials.json`):</div>
+                <div className="text-slate-600">Google Cloud Service Account की JSON कुंजी अपलोड करें।</div>
+              </div>
+              <label className="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded-xl font-bold cursor-pointer hover:bg-amber-700">
+                {uploadingCreds ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                Upload credentials.json
+                <input type="file" accept=".json" className="hidden" onChange={handleCredUpload} />
+              </label>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Public Link & Dynamic Google Slide Template Bar */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Public Shareable Result & Certificate Link */}
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-2.5">
+          <div className="font-black text-slate-900 text-sm flex items-center gap-2">
+            <Link2 className="w-4 h-4 text-blue-600" />
+            पब्लिक रिजल्ट व सर्टिफिकेट लिंक (किसी भी वेबसाइट पर जोड़ें)
+          </div>
+          <p className="text-xs text-slate-500">
+            इस लिंक को अपनी वेबसाइट या WhatsApp ग्रुप में शेयर करें — छात्र बिना लॉगिन किए सीधे अपना रिजल्ट व प्रमाण-पत्र डाउनलोड कर सकेंगे।
+          </p>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              readOnly
+              value={publicResultUrl}
+              className="flex-1 px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700"
+            />
+            <button
+              type="button"
+              onClick={() => { navigator.clipboard.writeText(publicResultUrl); alert('लिंक कॉपी हो गया!'); }}
+              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs flex items-center gap-1"
+            >
+              <Copy className="w-3.5 h-3.5" /> Copy
+            </button>
+          </div>
+        </div>
+
+        {/* Dynamic Google Slide Template Link */}
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-2.5">
+          <div className="font-black text-slate-900 text-sm flex items-center gap-2">
+            <Presentation className="w-4 h-4 text-amber-600" />
+            Google Slide सर्टिफिकेट टेम्पलेट लिंक बदलें
+          </div>
+          <p className="text-xs text-slate-500">
+            यदि आप भविष्य में नया Certificate टेम्पलेट बनाएं, तो यहाँ उसका Google Slide लिंक डालकर Update करें।
+          </p>
+          <form onSubmit={handleSaveSlideTemplate} className="flex gap-2">
+            <input
+              type="text"
+              value={slideUrl}
+              onChange={(e) => setSlideUrl(e.target.value)}
+              placeholder="https://docs.google.com/presentation/d/.../edit"
+              className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
+            />
+            <button
+              type="submit"
+              disabled={savingSlide}
+              className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1"
+            >
+              {savingSlide ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Update'}
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {/* Search by Roll No & Download Certificate */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-4">
+        <div>
+          <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+            <Search className="w-5 h-5 text-blue-600" />
+            Search by Roll No (रिजल्ट व प्रशस्ति-पत्र डाउनलोड)
+          </h3>
+        </div>
+
+        <form onSubmit={handleSearchRoll} className="flex gap-2">
+          <input
+            type="text"
+            value={searchRoll}
+            onChange={(e) => setSearchRoll(e.target.value)}
+            placeholder="Roll No दर्ज करें (उदा. 1001, 1002)"
+            className="flex-1 px-4 py-2.5 rounded-xl border-2 border-slate-200 focus:border-blue-500 outline-none text-sm font-bold"
+          />
+          <button
+            type="submit"
+            disabled={searching}
+            className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm flex items-center gap-2 shadow"
+          >
+            {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+            Search
+          </button>
+        </form>
+
+        {searchError && (
+          <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-2.5 rounded-xl text-xs font-bold">
+            {searchError}
+          </div>
+        )}
+
+        {searchedStudent && (
+          <div className="bg-gradient-to-br from-blue-50 to-indigo-50 border-2 border-blue-300 rounded-2xl p-4 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-xs font-black px-2.5 py-0.5 rounded-full bg-blue-600 text-white">
+                  Roll No: {searchedStudent.roll_no}
+                </span>
+                <h4 className="text-lg font-black text-slate-900 mt-1">{searchedStudent.name}</h4>
+                <p className="text-xs font-bold text-slate-600">
+                  पिता/पति: {searchedStudent.father_name} • गाँव: {searchedStudent.village} • {searchedStudent.level}
+                </p>
+              </div>
+              <a
+                href={omrApi.getCertificateDownloadUrl(searchedStudent.roll_no)}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm shadow-lg flex items-center justify-center gap-2 transition"
+              >
+                <Download className="w-4 h-4" />
+                Download Certificate (PDF)
+              </a>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+              <div className="bg-white rounded-xl p-2.5 border border-slate-200">
+                <div className="text-[11px] font-bold text-slate-400">कुल अंक (Total)</div>
+                <div className="text-lg font-black text-slate-800">
+                  {formatMarks(searchedStudent.total_marks || 300)}
+                </div>
+              </div>
+              <div className="bg-white rounded-xl p-2.5 border border-blue-200">
+                <div className="text-[11px] font-bold text-slate-400">प्राप्तांक (Obtained)</div>
+                <div className="text-lg font-black text-blue-700">
+                  {formatMarks(searchedStudent.marks)}
+                </div>
+              </div>
+              <div className="bg-white rounded-xl p-2.5 border border-blue-200">
+                <div className="text-[11px] font-bold text-slate-400">Percentage</div>
+                <div className="text-lg font-black text-emerald-700">
+                  {searchedStudent.percentage !== null && searchedStudent.percentage !== undefined
+                    ? `${formatMarks(searchedStudent.percentage)}%`
+                    : '-'}
+                </div>
+              </div>
+              <div className="bg-white rounded-xl p-2.5 border border-amber-300">
+                <div className="text-[11px] font-bold text-amber-600">Level Rank</div>
+                <div className="text-lg font-black text-amber-600">
+                  {searchedStudent.rank ? `#${searchedStudent.rank}` : '-'}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Level-wise Toppers (Rank 1 to 3 including ties) */}
+      {Object.keys(toppersByLevel).length > 0 && (
+        <div className="space-y-4">
+          <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+            <Award className="w-5 h-5 text-amber-500" />
+            Level-Wise Topper List (Rank 1 से Rank 3 — समान अंक पर समान रैंक)
+          </h3>
+
+          <div className="grid grid-cols-1 gap-4">
+            {Object.entries(toppersByLevel).map(([level, list]) => (
+              <div key={level} className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                <div className="bg-gradient-to-r from-slate-800 to-blue-900 text-white px-4 py-2.5 font-black text-xs sm:text-sm flex justify-between items-center">
+                  <span>{level}</span>
+                  <span className="text-xs bg-amber-400 text-slate-950 px-2.5 py-0.5 rounded-full">
+                    {list.length} Toppers (Rank 1–3)
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {list.map((t) => (
+                    <div
+                      key={t.roll_no}
+                      className="p-3 sm:px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50"
+                    >
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`w-16 text-center py-1 rounded-lg font-black text-xs ${
+                            t.rank === 1
+                              ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                              : t.rank === 2
+                              ? 'bg-slate-200 text-slate-800'
+                              : 'bg-orange-100 text-orange-800'
+                          }`}
+                        >
+                          Rank {t.rank}
+                        </span>
+                        <div>
+                          <div className="font-black text-slate-900 text-sm">
+                            {t.name} <span className="text-xs text-slate-500 font-bold">(Roll: {t.roll_no})</span>
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            पिता: {t.father_name} • गाँव: {t.village}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between sm:justify-end gap-3">
+                        <div className="text-right">
+                          <div className="font-black text-emerald-700 text-sm">
+                            {formatMarks(t.marks)} / {formatMarks(t.total_marks || 300)}
+                          </div>
+                          <div className="text-[11px] text-slate-500">{formatMarks(t.percentage)}%</div>
+                        </div>
+                        <a
+                          href={omrApi.getCertificateDownloadUrl(t.roll_no)}
+                          className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs flex items-center gap-1"
+                        >
+                          <Download className="w-3.5 h-3.5" /> PDF
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* All Google Sheet Students */}
+      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+        <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-black text-slate-800 text-sm flex justify-between items-center">
+          <span>सभी पंजीकृत छात्र (Google Sheet डेटा)</span>
+          {loading && <Loader2 className="w-4 h-4 animate-spin text-blue-600" />}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs sm:text-sm">
+            <thead className="bg-slate-100 text-slate-600 font-bold">
+              <tr>
+                <th className="p-3">Roll No</th>
+                <th className="p-3">Name</th>
+                <th className="p-3 hidden sm:table-cell">Father Name</th>
+                <th className="p-3">Level</th>
+                <th className="p-3">Marks / Total</th>
+                <th className="p-3">Rank</th>
+                <th className="p-3 text-right">Certificate</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {students.map((s) => (
+                <tr key={s.roll_no} className="hover:bg-slate-50">
+                  <td className="p-3 font-black text-blue-700">{s.roll_no}</td>
+                  <td className="p-3 font-bold text-slate-900">
+                    {s.name}
+                    <div className="sm:hidden text-[11px] text-slate-500 font-normal">{s.father_name}</div>
+                  </td>
+                  <td className="p-3 hidden sm:table-cell text-slate-600">{s.father_name}</td>
+                  <td className="p-3 text-xs font-semibold text-slate-700">{s.level}</td>
+                  <td className="p-3 font-black text-emerald-700">
+                    {s.marks !== null && s.marks !== undefined
+                      ? `${formatMarks(s.marks)} / ${formatMarks(s.total_marks || 300)}`
+                      : `- / ${formatMarks(s.total_marks || 300)}`}
+                  </td>
+                  <td className="p-3 font-black text-amber-600">{s.rank ? `#${s.rank}` : '-'}</td>
+                  <td className="p-3 text-right">
+                    <a
+                      href={omrApi.getCertificateDownloadUrl(s.roll_no)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" /> PDF
+                    </a>
+                  </td>
+                </tr>
+              ))}
+              {!loading && students.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="p-6 text-center text-slate-400 font-semibold">
+                    कोई छात्र नहीं मिला। "Sync Sheet" दबाएं।
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};

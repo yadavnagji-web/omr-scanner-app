@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: omr-scanner-backend
+    env: docker
+    dockerfilePath: ./backend/Dockerfile
+    plan: free
+    envVars:
+      - key: GOOGLE_SHEET_ID
+        value: 1Conl0mJSbflnwYQ0Rmc4ps-vMcbtSTpZzFAjguxemxY
+      - key: GOOGLE_SLIDE_ID
+        value: 1EsnoO0QFS9NFlE-K4Cudrqn--ANTtFzDf4uO26ELiWQ
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: AUTH_SECRET
+        generateValue: true

@@ -1,0 +1,79 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --brand-primary: #8b0000;
+    --brand-gold: #d4af37;
+    --brand-purple: #3b0764;
+    --brand-rose: #be185d;
+    --brand-cream: #fffdfa;
+  }
+  
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    font-size: 14px;
+    font-family: 'Poppins', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow-x: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+}
+
+/* Custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(30, 41, 59, 0.5);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(212, 175, 55, 0.4);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(212, 175, 55, 0.8);
+}
+
+/* Gold shimmer effect */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.gold-shimmer {
+  background: linear-gradient(90deg, #d4af37 0%, #fff4cc 50%, #d4af37 100%);
+  background-size: 200% auto;
+  animation: shimmer 4s infinite linear;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.gold-gradient-bg {
+  background: linear-gradient(135deg, #c5a059 0%, #f3e5ab 50%, #b8860b 100%);
+}
+
+.royal-purple-bg {
+  background: radial-gradient(circle at top left, #3b0764 0%, #1e0338 100%);
+}
+
+.royal-maroon-bg {
+  background: radial-gradient(circle at top left, #831843 0%, #500724 100%);
+}
+
+/* Canvas guide line indicators */
+.bleed-guide {
+  outline: 1.5px dashed rgba(239, 68, 68, 0.7);
+  pointer-events: none;
+}
+
+.safe-zone-guide {
+  outline: 1.5px dashed rgba(34, 197, 94, 0.7);
+  pointer-events: none;
+}

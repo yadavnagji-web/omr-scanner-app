@@ -1,0 +1,22 @@
+# Dependencies & Environments
+node_modules/
+.venv/
+backend/.venv/
+__pycache__/
+*.pyc
+.env
+.env.local
+
+# Build output
+dist/
+
+# Secrets & Runtime Database / Uploads
+backend/credentials.json
+backend/database/omr.db
+backend/omr.db
+backend/uploads/aligned/*
+backend/uploads/overlays/*
+backend/uploads/pages/*
+backend/uploads/*.pdf
+backend/uploads/*.jpg
+!backend/uploads/.gitkeep

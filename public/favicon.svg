@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="omrGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#4f46e5" />
+    </linearGradient>
+    <linearGradient id="scanBeam" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0" />
+      <stop offset="50%" stop-color="#10b981" stop-opacity="1" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  
+  <!-- Outer Rounded Sheet -->
+  <rect x="6" y="4" width="52" height="56" rx="8" fill="#0f172a" stroke="url(#omrGrad)" stroke-width="2.5" />
+  
+  <!-- 4 Corner Alignment Square Markers -->
+  <rect x="11" y="9" width="6" height="6" rx="1" fill="#38bdf8" />
+  <rect x="47" y="9" width="6" height="6" rx="1" fill="#38bdf8" />
+  <rect x="11" y="49" width="6" height="6" rx="1" fill="#38bdf8" />
+  <rect x="47" y="49" width="6" height="6" rx="1" fill="#38bdf8" />
+  
+  <!-- Bubble Rows -->
+  <!-- Row 1 -->
+  <circle cx="23" cy="22" r="3" fill="#3b82f6" />
+  <circle cx="32" cy="22" r="3" fill="none" stroke="#64748b" stroke-width="1.2" />
+  <circle cx="41" cy="22" r="3" fill="none" stroke="#64748b" stroke-width="1.2" />
+  
+  <!-- Row 2 -->
+  <circle cx="23" cy="32" r="3" fill="none" stroke="#64748b" stroke-width="1.2" />
+  <circle cx="32" cy="32" r="3" fill="#10b981" />
+  <circle cx="41" cy="32" r="3" fill="none" stroke="#64748b" stroke-width="1.2" />
+  
+  <!-- Row 3 -->
+  <circle cx="23" cy="42" r="3" fill="none" stroke="#64748b" stroke-width="1.2" />
+  <circle cx="32" cy="42" r="3" fill="none" stroke="#64748b" stroke-width="1.2" />
+  <circle cx="41" cy="42" r="3" fill="#3b82f6" />
+  
+  <!-- Laser Scanning Line -->
+  <rect x="8" y="31" width="48" height="2" fill="url(#scanBeam)" />
+</svg>
