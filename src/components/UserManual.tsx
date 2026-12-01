@@ -13,7 +13,8 @@ import {
   User, 
   Camera, 
   Edit3,
-  Award
+  Award,
+  FileSpreadsheet
 } from 'lucide-react';
 import type { Language } from '../utils/translations';
 
@@ -22,7 +23,7 @@ interface UserManualProps {
 }
 
 export const UserManual: React.FC<UserManualProps> = ({ lang }) => {
-  const [activeSection, setActiveSection] = useState<'start' | 'class_quiz' | 'answer_key' | 'scanner' | 'review' | 'export' | 'mobile' | 'contact'>('start');
+  const [activeSection, setActiveSection] = useState<'start' | 'google_sheet' | 'class_quiz' | 'answer_key' | 'scanner' | 'review' | 'export' | 'mobile' | 'contact'>('google_sheet');
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -60,6 +61,7 @@ export const UserManual: React.FC<UserManualProps> = ({ lang }) => {
         {/* Navigation Sidebar */}
         <div className="md:col-span-4 bg-slate-900 border border-slate-800 rounded-2xl p-3 shadow-sm h-fit space-y-1">
           {[
+            { id: 'google_sheet', label: '★ Google Sheet व Certificate गाइड', icon: FileSpreadsheet },
             { id: 'start', label: lang === 'hi' ? '1. त्वरित शुरुआत (Quick Start)' : '1. Quick Start Guide', icon: FileText },
             { id: 'class_quiz', label: lang === 'hi' ? '2. कक्षा, विषय एवं तिथि सेट करना' : '2. Class, Quiz & Date Setup', icon: Sliders },
             { id: 'answer_key', label: lang === 'hi' ? '3. उत्तर कुंजी तैयार करना (Answer Key)' : '3. Setting Answer Key', icon: KeyRound },
@@ -278,6 +280,45 @@ export const UserManual: React.FC<UserManualProps> = ({ lang }) => {
                     प्रत्येक छात्र के नाम और रोल नंबर के साथ सुंदर व्यक्तिगत रिपोर्ट कार्ड पीडीएफ में डाउनलोड या सीधे प्रिंट किया जा सकता है।
                   </p>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {activeSection === 'google_sheet' && (
+            <div className="space-y-4 text-xs sm:text-sm text-slate-300 leading-relaxed">
+              <h2 className="text-xl font-bold text-white border-b border-slate-800 pb-3">
+                Google Sheet ऑटो-सिंक, रैंकिंग व सर्टिफिकेट गाइड (User Manual)
+              </h2>
+
+              <div className="p-4 rounded-2xl bg-emerald-950/50 border border-emerald-500/40 space-y-2">
+                <h3 className="font-bold text-emerald-300 text-sm">1. Google Sheet में डेटा कैसे सुरक्षित रहता है?</h3>
+                <p>आपकी Google Sheet के पहले से मौजूद कॉलम <b>A से M</b> (Timestamp, Roll No, Level, Name, Father Name, Village, Mobile आदि) को सिस्टम <b>कभी भी बदलता या डिलीट नहीं करता</b>। स्कैन किए गए अंक और रैंक केवल आगे के कॉलम <b>N से T</b> (Total Marks, Marks, Correct, Wrong, Percentage, Rank, Status) में लिखे जाते हैं।</p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                <h3 className="font-bold text-amber-300 text-sm">2. Google Sheet में अंक भेजने के लिए क्या सेटअप करें? (सिर्फ 1 बार)</h3>
+                <ol className="list-decimal pl-5 space-y-1.5">
+                  <li><b>Rank &amp; Cert</b> टैब खोलें और ऊपर <b>"Google Sheet में डेटा भेजने के लिए Setup करें"</b> पर क्लिक करें।</li>
+                  <li><b>तरीका 1 (सबसे आसान):</b> वहां से <b>Apps Script Code</b> कॉपी करें ➔ अपनी Google Sheet में <b>Extensions &gt; Apps Script</b> खोलकर कोड पेस्ट करें ➔ <b>Deploy &gt; Web App</b> (Access: <b>Anyone</b>) पर क्लिक करें और मिला हुआ URL वापस पोर्टल में Save कर दें।</li>
+                  <li><b>तरीका 2:</b> Google Cloud Service Account की <code>credentials.json</code> फाइल अपलोड करें और Sheet को उस ईमेल पर Editor शेयर करें।</li>
+                </ol>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                <h3 className="font-bold text-sky-300 text-sm">3. मोबाइल कैमरा व Bulk PDF से स्कैनिंग:</h3>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li><b>Live Camera:</b> मोबाइल के रियर कैमरे को OMR शीट के ऊपर ले जाएं। 4 काले कोने दिखते ही ऑटो-फोकस होकर अपने-आप स्कैन होगा और ZipGrade की तरह तुरंत स्क्रीन पर नाम, अंक व <b>Saved</b> का मैसेज दिखेगा।</li>
+                  <li><b>Bulk / Manual PDF:</b> <b>OMR Scanner</b> टैब से एक या सैकड़ों पन्नों की PDF अपलोड करें — हर पेज का Printed Roll No डिटेक्ट होकर Google Sheet में अंक सेव होंगे।</li>
+                </ul>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+                <h3 className="font-bold text-purple-300 text-sm">4. Dense Ranking, Topper List (Rank 1–3) व Certificate लिंक:</h3>
+                <ul className="list-disc pl-5 space-y-1">
+                  <li>जब Sheet में अंक आ जाएं, तब <b>Generate Result &amp; Ranking</b> दबाएं। बिना अंकों के खाली Topper List नहीं बनेगी।</li>
+                  <li>समान अंक होने पर समान रैंक मिलेगी (उदा. Rank 1 पर 2 छात्र, Rank 2 पर 3 छात्र) और सभी Rank 1–3 टॉपर्स की PDF बनेगी। आप किसी भी Topper को ✏️ Edit या 🗑️ Remove भी कर सकते हैं।</li>
+                  <li><b>Google Slide बदलना:</b> नया टेम्पलेट बनाने पर बस <b>Rank &amp; Cert</b> में नया Slide URL पेस्ट कर दें (टेम्पलेट में <code>&#123;Name&#125;</code>, <code>&#123;Father Name&#125;</code>, <code>&#123;Village&#125;</code>, <code>&#123;Rank&#125;</code>, <code>&#123;Marks&#125;</code>, <code>&#123;Perc&#125;</code>, <code>&#123;RollNo&#125;</code> होने चाहिए)।</li>
+                </ul>
               </div>
             </div>
           )}

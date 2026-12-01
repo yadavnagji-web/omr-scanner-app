@@ -41,6 +41,7 @@ from services.google_sheets import (
     get_student_by_roll,
     get_all_sheet_students,
     save_student_marks_to_sheet,
+    push_all_rankings_to_google_sheet,
     set_apps_script_url,
     CREDENTIALS_PATH,
     DEFAULT_SHEET_ID
@@ -50,7 +51,8 @@ from services.ranking_and_reports import (
     generate_certificate_pdf,
     refresh_certificate_template,
     set_certificate_slide_url,
-    get_active_slide_info
+    get_active_slide_info,
+    rebuild_topper_pdf_from_db
 )
 from services.auth import verify_credentials, create_access_token, require_admin
 
@@ -1381,12 +1383,79 @@ async def api_camera_scan_frame(
 
 
 @app.post("/api/results/generate-ranking")
-def api_generate_ranking():
+def api_generate_ranking(_admin: str = Depends(require_admin)):
     try:
         res = generate_level_rankings(DEFAULT_SHEET_ID)
         return {"success": True, **res}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Ranking generation failed: {str(e)}")
+
+
+class SheetStudentUpdate(BaseModel):
+    name: Optional[str] = None
+    father_name: Optional[str] = None
+    village: Optional[str] = None
+    level: Optional[str] = None
+    marks: Optional[float] = None
+    total_marks: Optional[float] = None
+    rank: Optional[int] = None
+
+
+@app.put("/api/sheet/student/{roll_no}")
+def api_update_sheet_student(roll_no: str, body: SheetStudentUpdate, _admin: str = Depends(require_admin)):
+    stu = get_student_by_roll(roll_no, auto_sync=False)
+    if not stu:
+        raise HTTPException(status_code=404, detail=f"Roll No '{roll_no}' नहीं मिला।")
+
+    new_name = body.name if body.name is not None else stu.get("name")
+    new_father = body.father_name if body.father_name is not None else stu.get("father_name")
+    new_village = body.village if body.village is not None else stu.get("village")
+    new_level = body.level if body.level is not None else stu.get("level")
+    new_total = float(body.total_marks) if body.total_marks is not None else float(stu.get("total_marks") or 300.0)
+    new_marks = round(float(body.marks), 2) if body.marks is not None else stu.get("marks")
+    new_rank = body.rank if body.rank is not None else stu.get("rank")
+    new_perc = round((float(new_marks) / new_total) * 100.0, 2) if (new_marks is not None and new_total > 0) else stu.get("percentage")
+    new_status = "EDITED" if new_marks is not None else stu.get("scan_status", "PENDING")
+
+    conn = get_db_connection()
+    conn.execute("""
+    UPDATE sheet_students
+    SET name = ?, father_name = ?, village = ?, level = ?, total_marks = ?, marks = ?, percentage = ?, rank = ?, scan_status = ?, updated_at = CURRENT_TIMESTAMP
+    WHERE roll_no = ?
+    """, (new_name, new_father, new_village, new_level, new_total, new_marks, new_perc, new_rank, new_status, str(roll_no).strip()))
+    conn.commit()
+    conn.close()
+
+    updated = get_student_by_roll(roll_no, auto_sync=False)
+    if updated and new_marks is not None:
+        push_all_rankings_to_google_sheet([updated], DEFAULT_SHEET_ID)
+    pdf_info = rebuild_topper_pdf_from_db()
+    return {"success": True, "student": updated, **pdf_info}
+
+
+@app.delete("/api/sheet/student/{roll_no}/result")
+def api_delete_sheet_student_result(roll_no: str, _admin: str = Depends(require_admin)):
+    """Clears scanned marks & rank from Topper/Result list without disturbing registration data (A:M)."""
+    stu = get_student_by_roll(roll_no, auto_sync=False)
+    if not stu:
+        raise HTTPException(status_code=404, detail=f"Roll No '{roll_no}' नहीं मिला।")
+
+    conn = get_db_connection()
+    conn.execute("""
+    UPDATE sheet_students
+    SET marks = NULL, correct = NULL, wrong = NULL, percentage = NULL, rank = NULL, scan_status = 'PENDING', synced_to_sheet = 0, updated_at = CURRENT_TIMESTAMP
+    WHERE roll_no = ?
+    """, (str(roll_no).strip(),))
+    conn.commit()
+    conn.close()
+
+    cleared = get_student_by_roll(roll_no, auto_sync=False)
+    if cleared:
+        push_all_rankings_to_google_sheet([cleared], DEFAULT_SHEET_ID)
+    pdf_info = rebuild_topper_pdf_from_db()
+    return {"success": True, "roll_no": roll_no, **pdf_info}
 
 
 @app.get("/api/certificate/{roll_no}")

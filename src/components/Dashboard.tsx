@@ -320,6 +320,24 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </div>
         </div>
       )}
+
+      {/* 4. GOOGLE SHEET & SYSTEM USER MANUAL CARD */}
+      <div className="bg-gradient-to-r from-slate-900 to-blue-950 text-white rounded-2xl p-4 sm:p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="font-black text-sm sm:text-base text-amber-300">
+            📖 Google Sheet सेटअप व उपयोगकर्ता गाइड (User Manual)
+          </div>
+          <p className="text-xs text-sky-100 mt-0.5">
+            Google Sheet को जोड़ने, Apps Script लगाने, लाइव कैमरा स्कैनिंग और सर्टिफिकेट टेम्पलेट बदलने की पूरी स्टेप-बाय-स्टेप जानकारी।
+          </p>
+        </div>
+        <button
+          onClick={() => setActiveTab('manual')}
+          className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs whitespace-nowrap shadow self-start sm:self-center"
+        >
+          User Manual खोलें ➔
+        </button>
+      </div>
     </div>
   );
 };

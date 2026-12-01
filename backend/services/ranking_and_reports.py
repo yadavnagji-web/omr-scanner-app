@@ -90,6 +90,8 @@ def generate_level_rankings(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]:
     """
     students = get_all_sheet_students()
     scored = [s for s in students if s.get("marks") is not None]
+    if not scored:
+        raise ValueError("Google Sheet में अभी किसी भी छात्र के अंक (Marks) दर्ज नहीं हैं, इसलिए Topper List नहीं बनाई जा सकती। कृपया पहले OMR शीट स्कैन करें।")
 
     by_level: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for s in scored:
@@ -147,6 +149,27 @@ def generate_level_rankings(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]:
         "google_sheet_sync": push_res,
         "topper_pdf_url": "/uploads/topper_list_all_levels.pdf"
     }
+
+
+def rebuild_topper_pdf_from_db() -> Dict[str, Any]:
+    """Rebuilds Topper List PDF from current DB ranks after edit/delete."""
+    students = get_all_sheet_students()
+    toppers_by_level: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for s in students:
+        if s.get("marks") is not None and s.get("rank") in (1, 2, 3):
+            lvl = (s.get("level") or "DEFAULT").strip()
+            toppers_by_level[lvl].append(s)
+
+    for lvl in toppers_by_level:
+        toppers_by_level[lvl].sort(key=lambda x: (int(x["rank"]), -float(x["marks"])))
+
+    if toppers_by_level:
+        generate_topper_list_pdf(dict(toppers_by_level), TOPPER_PDF_PATH)
+        return {"has_toppers": True, "topper_pdf_url": "/uploads/topper_list_all_levels.pdf"}
+    else:
+        if os.path.exists(TOPPER_PDF_PATH):
+            os.remove(TOPPER_PDF_PATH)
+        return {"has_toppers": False, "topper_pdf_url": None}
 
 
 def generate_topper_list_pdf(toppers_by_level: Dict[str, List[Dict[str, Any]]], out_path: str) -> str:

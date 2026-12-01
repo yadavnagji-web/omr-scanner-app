@@ -305,10 +305,49 @@ export const omrApi = {
     google_sheet_sync: any;
     topper_pdf_url: string;
   }> {
-    const res = await fetch(`${API_BASE}/results/generate-ranking`, { method: 'POST' });
+    const res = await fetch(`${API_BASE}/results/generate-ranking`, {
+      method: 'POST',
+      headers: { ...getAuthHeaders() },
+    });
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.detail || 'Ranking failed');
+    }
+    return res.json();
+  },
+
+  async updateSheetStudent(
+    rollNo: string,
+    payload: {
+      name?: string;
+      father_name?: string;
+      village?: string;
+      level?: string;
+      marks?: number;
+      total_marks?: number;
+      rank?: number;
+    }
+  ): Promise<any> {
+    const res = await fetch(`${API_BASE}/sheet/student/${encodeURIComponent(rollNo)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Failed to update student');
+    }
+    return res.json();
+  },
+
+  async deleteSheetStudentResult(rollNo: string): Promise<any> {
+    const res = await fetch(`${API_BASE}/sheet/student/${encodeURIComponent(rollNo)}/result`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Failed to delete student result');
     }
     return res.json();
   },

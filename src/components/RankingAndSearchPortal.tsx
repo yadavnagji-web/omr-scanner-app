@@ -13,7 +13,10 @@ import {
   FileText,
   Link2,
   Copy,
-  Presentation
+  Presentation,
+  Pencil,
+  Trash2,
+  X
 } from 'lucide-react';
 import { omrApi, formatMarks } from '../services/omrApi';
 
@@ -74,6 +77,10 @@ export const RankingAndSearchPortal: React.FC = () => {
   // Dynamic Slide Template Link
   const [slideUrl, setSlideUrl] = useState('');
   const [savingSlide, setSavingSlide] = useState(false);
+
+  // Edit Topper / Student Modal
+  const [editingStudent, setEditingStudent] = useState<any>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const publicResultUrl = `${window.location.origin}/?page=result`;
 
@@ -205,6 +212,44 @@ export const RankingAndSearchPortal: React.FC = () => {
       alert(err.message);
     } finally {
       setSavingSlide(false);
+    }
+  };
+
+  const handleSaveEditStudent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent) return;
+    setSavingEdit(true);
+    try {
+      const res = await omrApi.updateSheetStudent(editingStudent.roll_no, {
+        name: editingStudent.name,
+        father_name: editingStudent.father_name,
+        village: editingStudent.village,
+        level: editingStudent.level,
+        marks: editingStudent.marks !== '' && editingStudent.marks !== null ? Number(editingStudent.marks) : undefined,
+        rank: editingStudent.rank !== '' && editingStudent.rank !== null ? Number(editingStudent.rank) : undefined,
+      });
+      setTopperPdfUrl(res.topper_pdf_url || null);
+      setStatusMessage(`✅ Roll No ${editingStudent.roll_no} का डेटा व Topper List अपडेट हो गई!`);
+      setEditingStudent(null);
+      await loadAll();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteTopperResult = async (rollNo: string, name: string) => {
+    if (!window.confirm(`क्या आप Roll No ${rollNo} (${name}) के अंक व रैंक Topper List से हटाना चाहते हैं? (छात्र का पंजीकरण डेटा सुरक्षित रहेगा)`)) {
+      return;
+    }
+    try {
+      const res = await omrApi.deleteSheetStudentResult(rollNo);
+      setTopperPdfUrl(res.topper_pdf_url || null);
+      setStatusMessage(`🗑️ Roll No ${rollNo} को Topper/Result सूची से हटा दिया गया।`);
+      await loadAll();
+    } catch (err: any) {
+      alert(err.message);
     }
   };
 
@@ -518,16 +563,32 @@ export const RankingAndSearchPortal: React.FC = () => {
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center justify-between sm:justify-end gap-3">
-                        <div className="text-right">
+                      <div className="flex items-center justify-between sm:justify-end gap-2">
+                        <div className="text-right mr-1">
                           <div className="font-black text-emerald-700 text-sm">
                             {formatMarks(t.marks)} / {formatMarks(t.total_marks || 300)}
                           </div>
                           <div className="text-[11px] text-slate-500">{formatMarks(t.percentage)}%</div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => setEditingStudent({ ...t })}
+                          className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200"
+                          title="Edit Topper"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTopperResult(t.roll_no, t.name)}
+                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200"
+                          title="Remove from Topper List"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                         <a
                           href={omrApi.getCertificateDownloadUrl(t.roll_no)}
-                          className="px-3 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs flex items-center gap-1"
+                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs flex items-center gap-1"
                         >
                           <Download className="w-3.5 h-3.5" /> PDF
                         </a>
@@ -577,12 +638,32 @@ export const RankingAndSearchPortal: React.FC = () => {
                   </td>
                   <td className="p-3 font-black text-amber-600">{s.rank ? `#${s.rank}` : '-'}</td>
                   <td className="p-3 text-right">
-                    <a
-                      href={omrApi.getCertificateDownloadUrl(s.roll_no)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs"
-                    >
-                      <Download className="w-3.5 h-3.5" /> PDF
-                    </a>
+                    <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingStudent({ ...s })}
+                        className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700"
+                        title="Edit Student"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      {s.marks !== null && s.marks !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTopperResult(s.roll_no, s.name)}
+                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700"
+                          title="Clear Result"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <a
+                        href={omrApi.getCertificateDownloadUrl(s.roll_no)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs"
+                      >
+                        <Download className="w-3.5 h-3.5" /> PDF
+                      </a>
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -597,6 +678,91 @@ export const RankingAndSearchPortal: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {/* Edit Topper / Student Modal */}
+      {editingStudent && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <h4 className="font-black text-sm">
+                Edit Student / Topper (Roll No: {editingStudent.roll_no})
+              </h4>
+              <button onClick={() => setEditingStudent(null)} className="text-slate-300 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditStudent} className="p-5 space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Student Name</label>
+                <input
+                  type="text"
+                  value={editingStudent.name || ''}
+                  onChange={(e) => setEditingStudent({ ...editingStudent, name: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Father Name</label>
+                  <input
+                    type="text"
+                    value={editingStudent.father_name || ''}
+                    onChange={(e) => setEditingStudent({ ...editingStudent, father_name: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Village</label>
+                  <input
+                    type="text"
+                    value={editingStudent.village || ''}
+                    onChange={(e) => setEditingStudent({ ...editingStudent, village: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Obtained Marks</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editingStudent.marks ?? ''}
+                    onChange={(e) => setEditingStudent({ ...editingStudent, marks: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-emerald-700"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Rank</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={editingStudent.rank ?? ''}
+                    onChange={(e) => setEditingStudent({ ...editingStudent, rank: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold text-amber-700"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingStudent(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs"
+                >
+                  {savingEdit ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
