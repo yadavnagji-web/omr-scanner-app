@@ -219,6 +219,8 @@ export const omrApi = {
   async getSheetStatus(): Promise<{
     sheet_id: string;
     write_enabled: boolean;
+    write_method?: string;
+    apps_script_url?: string;
     service_account_email: string | null;
     mode: string;
   }> {
