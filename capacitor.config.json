@@ -1,0 +1,12 @@
+{
+  "appId": "com.classgrade.omrscanner",
+  "appName": "ClassGrade OMR",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": [
+      "omr-scanner-backend-71jk.onrender.com",
+      "omr-scanner-app-iyv8.vercel.app"
+    ]
+  }
+}

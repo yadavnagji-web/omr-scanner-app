@@ -1,6 +1,14 @@
 import type { Batch, ScanResult, TemplateInfo, AnalyticsData, SettingsData } from '../types/omr';
 
-const API_BASE = ((import.meta as any).env?.VITE_API_BASE || '/api').replace(/\/$/, '');
+const isCapacitorNative =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'capacitor:' ||
+    (window.location.hostname === 'localhost' && !window.location.port));
+
+const API_BASE = (
+  (import.meta as any).env?.VITE_API_BASE ||
+  (isCapacitorNative ? 'https://omr-scanner-backend-71jk.onrender.com/api' : '/api')
+).replace(/\/$/, '');
 
 export function getAuthHeaders(): Record<string, string> {
   const token = localStorage.getItem('omr_admin_token');
