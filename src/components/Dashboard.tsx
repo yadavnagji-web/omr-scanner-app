@@ -13,7 +13,9 @@ import {
   ArrowDownCircle,
   Plus,
   Trash2,
-  X
+  X,
+  FileText,
+  LogOut
 } from 'lucide-react';
 import type { AnalyticsData, ScanResult } from '../types/omr';
 import { translations, type Language } from '../utils/translations';
@@ -36,6 +38,7 @@ interface DashboardProps {
   activeExamId?: number;
   onSelectExamClass?: (exam: any) => void;
   onRefreshClasses?: () => void;
+  onLogout?: () => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -54,6 +57,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
   activeExamId = 1,
   onSelectExamClass,
   onRefreshClasses,
+  onLogout,
 }) => {
   const t = translations[lang];
 
@@ -133,6 +137,17 @@ export const Dashboard: React.FC<DashboardProps> = ({
     <div className="space-y-6 max-w-7xl mx-auto">
       {/* 1. TOP HERO BANNER (Matches Uploaded Image 1) */}
       <div className="bg-gradient-to-r from-[#0d2a4a] via-[#123e6d] to-[#1a5592] border border-sky-300/30 rounded-3xl p-6 sm:p-8 shadow-xl text-white relative overflow-hidden">
+        {onLogout && (
+          <div className="lg:hidden flex justify-end mb-3">
+            <button
+              onClick={onLogout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/40 border border-rose-300/40 text-xs font-black text-rose-100 transition"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Logout</span>
+            </button>
+          </div>
+        )}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="flex items-center space-x-4">
             <div className="w-16 h-16 rounded-2xl bg-white p-1 shadow-lg flex items-center justify-center border-2 border-white/90 overflow-hidden flex-shrink-0">
@@ -171,6 +186,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <KeyRound className="w-4 h-4 text-amber-300" />
               <span>{t.answerKey}</span>
             </button>
+
+            <a
+              href="/ClassGrade_100Q_OMR_Sheet.pdf"
+              download="ClassGrade_100Q_OMR_Sheet.pdf"
+              className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm shadow-md transition"
+              title="Download Blank ClassGrade 100Q OMR Sheet for Practice"
+            >
+              <FileText className="w-4 h-4 text-slate-950" />
+              <span>Practice OMR Sheet (PDF)</span>
+            </a>
 
             <button
               onClick={handleExportExcel}

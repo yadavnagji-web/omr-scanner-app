@@ -274,6 +274,7 @@ export function App() {
               setQuizName(cls.title);
             }}
             onRefreshClasses={loadClasses}
+            onLogout={handleLogout}
           />
         )}
 
