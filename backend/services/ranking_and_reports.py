@@ -274,6 +274,8 @@ def generate_certificate_pdf(student: Dict[str, Any], slide_id: Optional[str] = 
     """
     template_path = ensure_certificate_template(slide_id=slide_id)
     doc = pymupdf.open(template_path)
+    if len(doc) > 1:
+        doc.select([0])
     page = doc[0]
 
     marks_val = student.get("marks")

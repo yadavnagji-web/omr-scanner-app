@@ -9,7 +9,7 @@
       "destination": "https://omr-scanner-backend-71jk.onrender.com/uploads/$1"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!api/|uploads/|.*\\..*).*)",
       "destination": "/index.html"
     }
   ]

@@ -122,6 +122,32 @@ export const Dashboard: React.FC<DashboardProps> = ({
     }
   };
 
+  const [omrDownloading, setOmrDownloading] = useState(false);
+
+  const handleDownloadPracticeOmr = async () => {
+    setOmrDownloading(true);
+    try {
+      const res = await fetch('/ClassGrade_100Q_OMR_Sheet.pdf');
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('pdf')) {
+        throw new Error('PDF not served directly');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'ClassGrade_100Q_OMR_Sheet.pdf';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    } catch {
+      window.open('/ClassGrade_100Q_OMR_Sheet.pdf', '_blank');
+    } finally {
+      setOmrDownloading(false);
+    }
+  };
+
   const handleExportCsv = async () => {
     setCsvState('downloading');
     const ok = await downloadExportFile('/api/export/csv', 'OMR_Scan_Results.csv');
@@ -187,15 +213,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <span>{t.answerKey}</span>
             </button>
 
-            <a
-              href="/ClassGrade_100Q_OMR_Sheet.pdf"
-              download="ClassGrade_100Q_OMR_Sheet.pdf"
-              className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm shadow-md transition"
+            <button
+              type="button"
+              onClick={handleDownloadPracticeOmr}
+              disabled={omrDownloading}
+              className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm shadow-md transition disabled:opacity-60"
               title="Download Blank ClassGrade 100Q OMR Sheet for Practice"
             >
               <FileText className="w-4 h-4 text-slate-950" />
-              <span>Practice OMR Sheet (PDF)</span>
-            </a>
+              <span>{omrDownloading ? 'Downloading...' : 'Practice OMR Sheet (PDF)'}</span>
+            </button>
 
             <button
               onClick={handleExportExcel}
