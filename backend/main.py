@@ -24,6 +24,10 @@ from database.db import (
     init_db,
     get_db_connection,
     get_default_exam,
+    get_exam_by_id,
+    get_classes_for_owner,
+    create_class_for_owner,
+    delete_class_for_owner,
     get_answer_key,
     save_answer_key,
     clear_answer_key
@@ -54,7 +58,20 @@ from services.ranking_and_reports import (
     get_active_slide_info,
     rebuild_topper_pdf_from_db
 )
-from services.auth import verify_credentials, create_access_token, require_admin
+from services.auth import (
+    verify_user_login,
+    register_user,
+    recover_email_by_mobile,
+    reset_user_password,
+    list_all_registered_users,
+    get_user_by_email,
+    create_access_token,
+    require_user,
+    require_admin,
+    ADMIN_EMAIL,
+    DEFAULT_SLIDE_ID,
+    extract_sheet_id
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOADS_DIR = os.path.join(BASE_DIR, "uploads")
@@ -203,6 +220,7 @@ class ProcessPageRequest(BaseModel):
     manual_corners: Optional[List[List[float]]] = None
     student_class: Optional[str] = None
     quiz_name: Optional[str] = None
+    exam_id: int = 1
 
 @app.post("/api/process-page")
 def process_single_page(req: ProcessPageRequest):
@@ -218,9 +236,16 @@ def process_single_page(req: ProcessPageRequest):
         
     file_path = batch["file_path"]
     page_idx = max(0, req.page_number - 1)
+    exam_id = req.exam_id or 1
+    exam = get_exam_by_id(exam_id)
     
     settings = get_current_settings()
-    answer_key = get_answer_key(1)
+    if exam:
+        settings["total_questions"] = exam.get("total_questions", settings["total_questions"])
+        settings["marks_correct"] = exam.get("marks_per_right", settings["marks_correct"])
+        settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
+        settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
+    answer_key = get_answer_key(exam_id)
     if not answer_key or len(answer_key) == 0:
         raise HTTPException(
             status_code=400,
@@ -294,8 +319,8 @@ def process_single_page(req: ProcessPageRequest):
             batch_id, page_number, student_id, student_name, student_class, quiz_name,
             raw_image_path, aligned_image_path, total_questions, attempted, correct,
             wrong, blank, multiple, score, percentage, passed, status, error_message,
-            detected_answers, confidences, manual_corrections
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            detected_answers, confidences, manual_corrections, exam_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             req.batch_id,
             req.page_number,
@@ -318,7 +343,8 @@ def process_single_page(req: ProcessPageRequest):
             res.get("error"),
             json.dumps(res["detected_answers"]),
             json.dumps(res["confidences"]),
-            json.dumps({})
+            json.dumps({}),
+            exam_id
         ))
         res_id = c.lastrowid
         conn.commit()
@@ -363,7 +389,7 @@ def process_single_page(req: ProcessPageRequest):
             "raw_image_url": raw_rel_path
         }
 
-def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None, quiz_name: Optional[str] = None):
+def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None, quiz_name: Optional[str] = None, exam_id: int = 1):
     """Background task for processing multi-page documents without blocking."""
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -376,8 +402,14 @@ def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None,
         
     file_path = batch["file_path"]
     total_pages = batch["total_pages"]
+    exam = get_exam_by_id(exam_id)
     settings = get_current_settings()
-    answer_key = get_answer_key(1)
+    if exam:
+        settings["total_questions"] = exam.get("total_questions", settings["total_questions"])
+        settings["marks_correct"] = exam.get("marks_per_right", settings["marks_correct"])
+        settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
+        settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
+    answer_key = get_answer_key(exam_id)
     template = load_template()
     
     BATCH_PROGRESS[batch_id] = {
@@ -504,6 +536,7 @@ class BulkProcessRequest(BaseModel):
     batch_id: str
     student_class: Optional[str] = None
     quiz_name: Optional[str] = None
+    exam_id: int = 1
 
 @app.post("/api/process")
 def start_bulk_process(req: BulkProcessRequest, bg_tasks: BackgroundTasks):
@@ -517,14 +550,15 @@ def start_bulk_process(req: BulkProcessRequest, bg_tasks: BackgroundTasks):
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
         
-    answer_key = get_answer_key(1)
+    exam_id = req.exam_id or 1
+    answer_key = get_answer_key(exam_id)
     if not answer_key or len(answer_key) == 0:
         raise HTTPException(
             status_code=400,
             detail="कृपया पहले Answer Key दर्ज करें! बिना Answer Key के OMR शीट स्कैन नहीं की जा सकती।"
         )
         
-    bg_tasks.add_task(run_bulk_processing_task, req.batch_id, req.student_class, req.quiz_name)
+    bg_tasks.add_task(run_bulk_processing_task, req.batch_id, req.student_class, req.quiz_name, exam_id)
     return {"message": "Bulk scan started in background", "batch_id": req.batch_id}
 
 @app.get("/api/batches/{batch_id}/progress")
@@ -547,7 +581,8 @@ def get_batch_progress(batch_id: str):
 def list_results(
     batch_id: Optional[str] = None,
     status: Optional[str] = None,
-    search: Optional[str] = None
+    search: Optional[str] = None,
+    exam_id: Optional[int] = None
 ):
     """Retrieves scanned student results with filtering and search."""
     conn = get_db_connection()
@@ -562,6 +597,9 @@ def list_results(
     if status:
         query += " AND status = ?"
         params.append(status)
+    if exam_id is not None:
+        query += " AND COALESCE(exam_id, 1) = ?"
+        params.append(exam_id)
     if search:
         query += " AND (student_id LIKE ? OR student_name LIKE ? OR student_class LIKE ?)"
         term = f"%{search}%"
@@ -723,25 +761,77 @@ def clear_all_results():
 # ANSWER KEY ENDPOINTS
 # -------------------------------------------------------------
 
+@app.get("/api/classes")
+def api_get_classes(user: Dict[str, Any] = Depends(require_user)):
+    classes = get_classes_for_owner(user["email"])
+    if not classes:
+        created = create_class_for_owner(user["email"], "Class 1 (Default)")
+        classes = [created]
+    return {"classes": classes}
+
+
+class CreateClassReq(BaseModel):
+    title: str
+    total_questions: int = 100
+    marks_correct: float = 3.0
+    negative_marks: float = 1.0
+    pass_percentage: float = 36.0
+
+
+@app.post("/api/classes")
+def api_create_class(req: CreateClassReq, user: Dict[str, Any] = Depends(require_user)):
+    if not req.title.strip():
+        raise HTTPException(status_code=400, detail="कृपया Class का नाम लिखें।")
+    cls = create_class_for_owner(
+        owner_email=user["email"],
+        title=req.title,
+        total_questions=req.total_questions,
+        marks_correct=req.marks_correct,
+        negative_marks=req.negative_marks,
+        pass_percentage=req.pass_percentage
+    )
+    return {"success": True, "class": cls}
+
+
+@app.delete("/api/classes/{class_id}")
+def api_delete_class(class_id: int, user: Dict[str, Any] = Depends(require_user)):
+    try:
+        ok = delete_class_for_owner(class_id, user["email"])
+        if not ok:
+            raise HTTPException(status_code=404, detail="Class not found")
+        return {"success": True}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+
 @app.get("/api/answer-key")
-def get_current_answer_key():
-    key = get_answer_key(1)
-    return {"exam_id": 1, "answer_key": key, "total_set": len(key)}
+def get_current_answer_key(exam_id: int = 1):
+    key = get_answer_key(exam_id)
+    return {"exam_id": exam_id, "answer_key": key, "total_set": len(key)}
 
 class AnswerKeyPayload(BaseModel):
     answers: Dict[str, str] # {"1": "A", "2": "C", ...}
+    exam_id: int = 1
 
 @app.post("/api/answer-key")
 def update_answer_key(payload: AnswerKeyPayload):
-    save_answer_key(payload.answers, exam_id=1)
+    eid = payload.exam_id or 1
+    save_answer_key(payload.answers, exam_id=eid)
     
-    # Recalculate scores for all scanned results in DB
+    # Recalculate scores for all scanned results in DB for this exam_id
+    exam = get_exam_by_id(eid)
     settings = get_current_settings()
-    updated_key = get_answer_key(1)
+    if exam:
+        settings["marks_correct"] = exam.get("marks_correct", settings["marks_correct"])
+        settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
+        settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
+        settings["total_questions"] = exam.get("total_questions", settings["total_questions"])
+
+    updated_key = get_answer_key(eid)
     
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, detected_answers FROM scan_results WHERE detected_answers IS NOT NULL")
+    cursor.execute("SELECT id, detected_answers FROM scan_results WHERE detected_answers IS NOT NULL AND (exam_id = ? OR exam_id IS NULL)", (eid,))
     rows = cursor.fetchall()
     
     for r in rows:
@@ -771,11 +861,11 @@ def update_answer_key(payload: AnswerKeyPayload):
     conn.commit()
     conn.close()
     
-    return {"success": True, "total_set": len(updated_key), "message": "Answer key saved and all scores updated!"}
+    return {"success": True, "exam_id": eid, "total_set": len(updated_key), "message": "Answer key saved and all scores updated!"}
 
 @app.post("/api/answer-key/clear")
-def clear_key():
-    clear_answer_key(1)
+def clear_key(exam_id: int = 1):
+    clear_answer_key(exam_id)
     return {"success": True, "message": "Answer key cleared"}
 
 @app.post("/api/answer-key/import-csv")
@@ -1038,10 +1128,13 @@ def export_student_pdf(result_id: int):
 # -------------------------------------------------------------
 
 @app.get("/api/analytics")
-def get_analytics():
+def get_analytics(exam_id: Optional[int] = None):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM scan_results WHERE detected_answers IS NOT NULL")
+    if exam_id is not None:
+        cursor.execute("SELECT * FROM scan_results WHERE detected_answers IS NOT NULL AND COALESCE(exam_id, 1) = ?", (exam_id,))
+    else:
+        cursor.execute("SELECT * FROM scan_results WHERE detected_answers IS NOT NULL")
     rows = [dict(r) for r in cursor.fetchall()]
     conn.close()
     
@@ -1073,7 +1166,7 @@ def get_analytics():
     ]
     
     # Question analysis
-    answer_key = get_answer_key(1)
+    answer_key = get_answer_key(exam_id or 1)
     q_stats = {}
     for q in range(1, 101):
         q_str = str(q)
@@ -1192,41 +1285,46 @@ def generate_test_data(req: TestGenerateRequest):
 # ==============================================================================
 
 @app.get("/api/sheet/status")
-def api_sheet_status():
-    return get_google_sheet_status(DEFAULT_SHEET_ID)
+def api_sheet_status(user: Dict[str, Any] = Depends(require_user)):
+    sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
+    return get_google_sheet_status(sheet_id)
 
 
 @app.post("/api/sheet/sync")
-def api_sheet_sync():
+def api_sheet_sync(user: Dict[str, Any] = Depends(require_user)):
     try:
-        res = sync_students_from_sheet(DEFAULT_SHEET_ID)
+        sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
+        res = sync_students_from_sheet(sheet_id, owner_email=user["email"])
         return {"success": True, **res}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Google Sheet sync failed: {str(e)}")
 
 
 @app.get("/api/sheet/students")
-def api_sheet_students():
-    students = get_all_sheet_students()
+def api_sheet_students(user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
+    sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
+    students = get_all_sheet_students(owner_email=owner_email)
     if not students:
         try:
-            sync_students_from_sheet(DEFAULT_SHEET_ID)
-            students = get_all_sheet_students()
+            sync_students_from_sheet(sheet_id, owner_email=owner_email)
+            students = get_all_sheet_students(owner_email=owner_email)
         except Exception:
             pass
     return {"students": students, "total": len(students)}
 
 
 @app.get("/api/sheet/student/{roll_no}")
-def api_sheet_student_by_roll(roll_no: str):
-    stu = get_student_by_roll(roll_no, auto_sync=True)
+def api_sheet_student_by_roll(roll_no: str, user: Dict[str, Any] = Depends(require_user)):
+    sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
+    stu = get_student_by_roll(roll_no, auto_sync=True, sheet_id=sheet_id, owner_email=user["email"])
     if not stu:
         raise HTTPException(status_code=404, detail=f"Roll No '{roll_no}' Google Sheet में नहीं मिला।")
     return {"success": True, "student": stu}
 
 
 @app.post("/api/sheet/upload-credentials")
-async def api_upload_credentials(file: UploadFile = File(...)):
+async def api_upload_credentials(file: UploadFile = File(...), _admin: Dict[str, Any] = Depends(require_admin)):
     content = await file.read()
     try:
         parsed = json.loads(content.decode("utf-8"))
@@ -1274,13 +1372,17 @@ async def api_camera_check_frame(file: UploadFile = File(...)):
 @app.post("/api/camera/scan-frame")
 async def api_camera_scan_frame(
     file: UploadFile = File(...),
-    quiz_name: str = Form("GK EXAM 2026")
+    quiz_name: str = Form("GK EXAM 2026"),
+    exam_id: int = Form(1),
+    user: Dict[str, Any] = Depends(require_user)
 ):
     """
     Captures mobile camera frame, evaluates OMR bubbles, detects printed Roll No,
     links with Google Sheet student record, and saves Marks directly to Google Sheet!
     """
-    answer_key = get_answer_key(1)
+    exam_id = exam_id or 1
+    exam = get_exam_by_id(exam_id)
+    answer_key = get_answer_key(exam_id)
     if not answer_key or len(answer_key) == 0:
         raise HTTPException(
             status_code=400,
@@ -1294,6 +1396,11 @@ async def api_camera_scan_frame(
         raise HTTPException(status_code=400, detail="Invalid camera image")
 
     settings = get_current_settings()
+    if exam:
+        settings["total_questions"] = exam.get("total_questions", settings["total_questions"])
+        settings["marks_correct"] = exam.get("marks_per_right", settings["marks_correct"])
+        settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
+        settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
     res = process_omr_sheet(img, custom_thresholds=settings["thresholds"])
     if not res["success"] or "warped_image" not in res:
         return {
@@ -1327,8 +1434,12 @@ async def api_camera_scan_frame(
     cv2.imwrite(os.path.join(OVERLAY_DIR, overlay_fname), overlay_img)
     overlay_rel = f"/uploads/overlays/{overlay_fname}"
 
+    owner_email = user["email"]
+    sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
+    apps_script_url = user.get("apps_script_url") or ""
+
     roll_no = (res.get("student_id") or "").strip()
-    sheet_stu = get_student_by_roll(roll_no, auto_sync=True) if roll_no else None
+    sheet_stu = get_student_by_roll(roll_no, auto_sync=True, sheet_id=sheet_id, owner_email=owner_email) if roll_no else None
     st_name = (sheet_stu.get("name") if sheet_stu else None) or res["header_fields"].get("name") or (f"Roll {roll_no}" if roll_no else "Unknown")
     st_level = (sheet_stu.get("level") if sheet_stu else None) or res["header_fields"].get("class") or "Default"
 
@@ -1340,8 +1451,8 @@ async def api_camera_scan_frame(
         batch_id, page_number, student_id, student_name, student_class, quiz_name,
         raw_image_path, aligned_image_path, total_questions, attempted, correct,
         wrong, blank, multiple, score, percentage, passed, status, error_message,
-        detected_answers, confidences, manual_corrections
-    ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+        detected_answers, confidences, manual_corrections, exam_id, owner_email
+    ) VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
     """, (
         "LIVE_CAMERA", roll_no or "UNKNOWN", st_name, st_level, quiz_name,
         overlay_rel, aligned_rel, settings["total_questions"],
@@ -1349,7 +1460,7 @@ async def api_camera_scan_frame(
         score_data["blank"], score_data["multiple"], score_data["score"],
         score_data["percentage"], 1 if score_data["passed"] else 0,
         res["status"], json.dumps(res["detected_answers"]),
-        json.dumps(res["confidences"]), json.dumps({})
+        json.dumps(res["confidences"]), json.dumps({}), exam_id, owner_email
     ))
     result_id = c.lastrowid
     conn.commit()
@@ -1363,7 +1474,10 @@ async def api_camera_scan_frame(
             correct=score_data["correct"],
             wrong=score_data["wrong"],
             percentage=score_data["percentage"],
-            total_marks=score_data["total_marks"]
+            total_marks=score_data["total_marks"],
+            sheet_id=sheet_id,
+            owner_email=owner_email,
+            apps_script_url=apps_script_url
         )
 
     return {
@@ -1383,9 +1497,13 @@ async def api_camera_scan_frame(
 
 
 @app.post("/api/results/generate-ranking")
-def api_generate_ranking(_admin: str = Depends(require_admin)):
+def api_generate_ranking(user: Dict[str, Any] = Depends(require_user)):
     try:
-        res = generate_level_rankings(DEFAULT_SHEET_ID)
+        res = generate_level_rankings(
+            user.get("sheet_id") or DEFAULT_SHEET_ID,
+            owner_email=user["email"],
+            apps_script_url=user.get("apps_script_url") or ""
+        )
         return {"success": True, **res}
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
@@ -1404,8 +1522,12 @@ class SheetStudentUpdate(BaseModel):
 
 
 @app.put("/api/sheet/student/{roll_no}")
-def api_update_sheet_student(roll_no: str, body: SheetStudentUpdate, _admin: str = Depends(require_admin)):
-    stu = get_student_by_roll(roll_no, auto_sync=False)
+def api_update_sheet_student(roll_no: str, body: SheetStudentUpdate, user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
+    sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
+    apps_script_url = user.get("apps_script_url") or ""
+
+    stu = get_student_by_roll(roll_no, auto_sync=False, sheet_id=sheet_id, owner_email=owner_email)
     if not stu:
         raise HTTPException(status_code=404, detail=f"Roll No '{roll_no}' नहीं मिला।")
 
@@ -1423,22 +1545,26 @@ def api_update_sheet_student(roll_no: str, body: SheetStudentUpdate, _admin: str
     conn.execute("""
     UPDATE sheet_students
     SET name = ?, father_name = ?, village = ?, level = ?, total_marks = ?, marks = ?, percentage = ?, rank = ?, scan_status = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE roll_no = ?
-    """, (new_name, new_father, new_village, new_level, new_total, new_marks, new_perc, new_rank, new_status, str(roll_no).strip()))
+    WHERE roll_no = ? AND COALESCE(owner_email, ?) = ?
+    """, (new_name, new_father, new_village, new_level, new_total, new_marks, new_perc, new_rank, new_status, str(roll_no).strip(), ADMIN_EMAIL, owner_email))
     conn.commit()
     conn.close()
 
-    updated = get_student_by_roll(roll_no, auto_sync=False)
+    updated = get_student_by_roll(roll_no, auto_sync=False, sheet_id=sheet_id, owner_email=owner_email)
     if updated and new_marks is not None:
-        push_all_rankings_to_google_sheet([updated], DEFAULT_SHEET_ID)
-    pdf_info = rebuild_topper_pdf_from_db()
+        push_all_rankings_to_google_sheet([updated], sheet_id, apps_script_url=apps_script_url)
+    pdf_info = rebuild_topper_pdf_from_db(owner_email=owner_email)
     return {"success": True, "student": updated, **pdf_info}
 
 
 @app.delete("/api/sheet/student/{roll_no}/result")
-def api_delete_sheet_student_result(roll_no: str, _admin: str = Depends(require_admin)):
+def api_delete_sheet_student_result(roll_no: str, user: Dict[str, Any] = Depends(require_user)):
     """Clears scanned marks & rank from Topper/Result list without disturbing registration data (A:M)."""
-    stu = get_student_by_roll(roll_no, auto_sync=False)
+    owner_email = user["email"]
+    sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
+    apps_script_url = user.get("apps_script_url") or ""
+
+    stu = get_student_by_roll(roll_no, auto_sync=False, sheet_id=sheet_id, owner_email=owner_email)
     if not stu:
         raise HTTPException(status_code=404, detail=f"Roll No '{roll_no}' नहीं मिला।")
 
@@ -1446,25 +1572,30 @@ def api_delete_sheet_student_result(roll_no: str, _admin: str = Depends(require_
     conn.execute("""
     UPDATE sheet_students
     SET marks = NULL, correct = NULL, wrong = NULL, percentage = NULL, rank = NULL, scan_status = 'PENDING', synced_to_sheet = 0, updated_at = CURRENT_TIMESTAMP
-    WHERE roll_no = ?
-    """, (str(roll_no).strip(),))
+    WHERE roll_no = ? AND COALESCE(owner_email, ?) = ?
+    """, (str(roll_no).strip(), ADMIN_EMAIL, owner_email))
     conn.commit()
     conn.close()
 
-    cleared = get_student_by_roll(roll_no, auto_sync=False)
+    cleared = get_student_by_roll(roll_no, auto_sync=False, sheet_id=sheet_id, owner_email=owner_email)
     if cleared:
-        push_all_rankings_to_google_sheet([cleared], DEFAULT_SHEET_ID)
-    pdf_info = rebuild_topper_pdf_from_db()
+        push_all_rankings_to_google_sheet([cleared], sheet_id, apps_script_url=apps_script_url)
+    pdf_info = rebuild_topper_pdf_from_db(owner_email=owner_email)
     return {"success": True, "roll_no": roll_no, **pdf_info}
 
 
 @app.get("/api/certificate/{roll_no}")
-def api_download_certificate(roll_no: str):
-    stu = get_student_by_roll(roll_no, auto_sync=True)
+def api_download_certificate(roll_no: str, u: str = ADMIN_EMAIL):
+    owner = get_user_by_email(u) or get_user_by_email(ADMIN_EMAIL)
+    owner_email = owner["email"] if owner else ADMIN_EMAIL
+    sheet_id = (owner.get("sheet_id") if owner else None) or DEFAULT_SHEET_ID
+    slide_id = (owner.get("slide_id") if owner else None) or DEFAULT_SLIDE_ID
+
+    stu = get_student_by_roll(roll_no, auto_sync=True, sheet_id=sheet_id, owner_email=owner_email)
     if not stu:
         raise HTTPException(status_code=404, detail=f"Roll No '{roll_no}' not found.")
     try:
-        pdf_bytes = generate_certificate_pdf(stu)
+        pdf_bytes = generate_certificate_pdf(stu, slide_id=slide_id)
         return StreamingResponse(
             io.BytesIO(pdf_bytes),
             media_type="application/pdf",
@@ -1477,9 +1608,10 @@ def api_download_certificate(roll_no: str):
 
 
 @app.post("/api/certificate/refresh-template")
-def api_refresh_certificate_template(_admin: str = Depends(require_admin)):
+def api_refresh_certificate_template(user: Dict[str, Any] = Depends(require_user)):
     try:
-        res = refresh_certificate_template()
+        slide_id = user.get("slide_id") or DEFAULT_SLIDE_ID
+        res = refresh_certificate_template(slide_id=slide_id)
         return {"success": True, **res}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to refresh Google Slide template: {str(e)}")
@@ -1490,17 +1622,43 @@ class SlideTemplateReq(BaseModel):
 
 
 @app.get("/api/certificate/template-info")
-def api_certificate_template_info():
-    return get_active_slide_info()
+def api_certificate_template_info(user: Dict[str, Any] = Depends(require_user)):
+    if user.get("role") == "admin":
+        return get_active_slide_info()
+    slide_id = user.get("slide_id") or DEFAULT_SLIDE_ID
+    return {
+        "slide_id": slide_id,
+        "slide_url": f"https://docs.google.com/presentation/d/{slide_id}/edit"
+    }
 
 
 @app.post("/api/certificate/set-template")
-def api_set_certificate_template(req: SlideTemplateReq, _admin: str = Depends(require_admin)):
+def api_set_certificate_template(req: SlideTemplateReq, _admin: Dict[str, Any] = Depends(require_admin)):
     try:
         res = set_certificate_slide_url(req.slide_url)
+        conn = get_db_connection()
+        conn.execute("UPDATE users SET slide_id = ? WHERE email = ?", (res["slide_id"], ADMIN_EMAIL))
+        conn.commit()
+        conn.close()
         return {"success": True, **res}
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+class ManualSheetReq(BaseModel):
+    sheet_url: str
+
+
+@app.post("/api/sheet/set-manual-sheet")
+def api_set_manual_sheet(req: ManualSheetReq, _admin: Dict[str, Any] = Depends(require_admin)):
+    sheet_id = extract_sheet_id(req.sheet_url)
+    if not sheet_id:
+        raise HTTPException(status_code=400, detail="कृपया मान्य Google Sheet लिंक या ID दर्ज करें।")
+    conn = get_db_connection()
+    conn.execute("UPDATE users SET sheet_id = ? WHERE email = ?", (sheet_id, ADMIN_EMAIL))
+    conn.commit()
+    conn.close()
+    return {"success": True, "sheet_id": sheet_id}
 
 
 class AppsScriptReq(BaseModel):
@@ -1508,11 +1666,17 @@ class AppsScriptReq(BaseModel):
 
 
 @app.post("/api/sheet/set-apps-script")
-def api_set_apps_script(req: AppsScriptReq, _admin: str = Depends(require_admin)):
-    if not req.url.strip().startswith("https://script.google.com/"):
+def api_set_apps_script(req: AppsScriptReq, user: Dict[str, Any] = Depends(require_user)):
+    clean_url = req.url.strip()
+    if not clean_url.startswith("https://script.google.com/"):
         raise HTTPException(status_code=400, detail="कृपया मान्य Google Apps Script Web App URL दर्ज करें।")
-    set_apps_script_url(req.url)
-    return {"success": True, "apps_script_url": req.url.strip()}
+    conn = get_db_connection()
+    conn.execute("UPDATE users SET apps_script_url = ? WHERE email = ?", (clean_url, user["email"]))
+    conn.commit()
+    conn.close()
+    if user.get("role") == "admin":
+        set_apps_script_url(clean_url)
+    return {"success": True, "apps_script_url": clean_url}
 
 
 class LoginRequest(BaseModel):
@@ -1522,21 +1686,103 @@ class LoginRequest(BaseModel):
 
 @app.post("/api/auth/login")
 def api_auth_login(req: LoginRequest):
-    if not verify_credentials(req.email, req.password):
+    user = verify_user_login(req.email, req.password)
+    if not user:
         raise HTTPException(status_code=401, detail="गलत ईमेल आईडी या पासवर्ड। कृपया पुनः जांचें।")
-    token = create_access_token(req.email)
-    return {"success": True, "token": token, "email": req.email.strip().lower()}
+    token = create_access_token(user["email"], user["role"])
+    return {
+        "success": True,
+        "token": token,
+        "email": user["email"],
+        "name": user["name"],
+        "role": user["role"],
+        "sheet_id": user.get("sheet_id", ""),
+        "slide_id": user.get("slide_id", "")
+    }
+
+
+class RegisterRequest(BaseModel):
+    name: str
+    email: str
+    mobile: str
+    password: str
+    sheet_url: str
+    slide_url: str = ""
+
+
+@app.post("/api/auth/register")
+def api_auth_register(req: RegisterRequest):
+    try:
+        user = register_user(
+            name=req.name,
+            email=req.email,
+            mobile=req.mobile,
+            password=req.password,
+            sheet_url=req.sheet_url,
+            slide_url=req.slide_url
+        )
+        token = create_access_token(user["email"], user["role"])
+        return {"success": True, "token": token, **user}
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Registration failed: {str(e)}")
+
+
+class ForgotEmailRequest(BaseModel):
+    mobile: str
+
+
+@app.post("/api/auth/forgot-email")
+def api_auth_forgot_email(req: ForgotEmailRequest):
+    matches = recover_email_by_mobile(req.mobile)
+    if not matches:
+        raise HTTPException(status_code=404, detail="इस मोबाइल नंबर से कोई रजिस्टर्ड अकाउंट नहीं मिला।")
+    return {"success": True, "accounts": matches}
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+    mobile: str
+    new_password: str
+
+
+@app.post("/api/auth/forgot-password")
+def api_auth_forgot_password(req: ForgotPasswordRequest):
+    if len(req.new_password or "") < 6:
+        raise HTTPException(status_code=400, detail="नया पासवर्ड कम से कम 6 अक्षरों का होना चाहिए।")
+    ok = reset_user_password(req.email, req.mobile, req.new_password)
+    if not ok:
+        raise HTTPException(status_code=400, detail="ईमेल आईडी या मोबाइल नंबर मेल नहीं खाया (या एडमिन पासवर्ड रीसेट प्रतिबंधित है)।")
+    return {"success": True, "message": "पासवर्ड सफलतापूर्वक बदल दिया गया है। अब आप नए पासवर्ड से लॉगिन कर सकते हैं।"}
 
 
 @app.get("/api/auth/verify")
-def api_auth_verify(admin_email: str = Depends(require_admin)):
-    return {"authenticated": True, "email": admin_email}
+def api_auth_verify(user: Dict[str, Any] = Depends(require_user)):
+    return {
+        "authenticated": True,
+        "email": user["email"],
+        "name": user["name"],
+        "role": user["role"],
+        "sheet_id": user.get("sheet_id", ""),
+        "slide_id": user.get("slide_id", "")
+    }
+
+
+@app.get("/api/admin/users")
+def api_admin_list_users(_admin: Dict[str, Any] = Depends(require_admin)):
+    users = list_all_registered_users()
+    return {"success": True, "users": users, "total": len(users)}
 
 
 @app.get("/api/public/result/{roll_no}")
-def api_public_result(roll_no: str):
+def api_public_result(roll_no: str, u: str = ADMIN_EMAIL):
     """Public endpoint for Result & Certificate Portal link (embeddable on any website)."""
-    stu = get_student_by_roll(roll_no, auto_sync=True)
+    owner = get_user_by_email(u) or get_user_by_email(ADMIN_EMAIL)
+    owner_email = owner["email"] if owner else ADMIN_EMAIL
+    sheet_id = (owner.get("sheet_id") if owner else None) or DEFAULT_SHEET_ID
+
+    stu = get_student_by_roll(roll_no, auto_sync=True, sheet_id=sheet_id, owner_email=owner_email)
     if not stu:
         raise HTTPException(status_code=404, detail=f"Roll No '{roll_no}' नहीं मिला। कृपया सही रोल नंबर दर्ज करें।")
     settings = get_current_settings()

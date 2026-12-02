@@ -97,13 +97,25 @@ def init_db():
     """)
 
     conn.commit()
+
+    # Safe migrations for multi-account & multi-class support
+    for stmt in [
+        "ALTER TABLE exams ADD COLUMN owner_email TEXT DEFAULT 'yadavyuva57@gmail.com'",
+        "ALTER TABLE scan_results ADD COLUMN exam_id INTEGER DEFAULT 1",
+        "ALTER TABLE scan_results ADD COLUMN owner_email TEXT DEFAULT 'yadavyuva57@gmail.com'",
+    ]:
+        try:
+            cursor.execute(stmt)
+        except Exception:
+            pass
+    conn.commit()
     
     # Insert default exam if none exists
     cursor.execute("SELECT COUNT(*) as count FROM exams")
     if cursor.fetchone()["count"] == 0:
         cursor.execute("""
-        INSERT INTO exams (title, total_questions, marks_correct, negative_marks, blank_marks, pass_percentage)
-        VALUES ('Standard 100-Question Exam', 100, 3.0, 1.0, 0.0, 36.0)
+        INSERT INTO exams (title, owner_email, total_questions, marks_correct, negative_marks, blank_marks, pass_percentage)
+        VALUES ('Standard 100-Question Exam', 'yadavyuva57@gmail.com', 100, 3.0, 1.0, 0.0, 36.0)
         """)
         conn.commit()
 
@@ -129,13 +141,73 @@ def set_setting(key: str, value: str):
     conn.commit()
     conn.close()
 
-def get_default_exam():
+def get_default_exam(owner_email: Optional[str] = None):
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM exams ORDER BY id ASC LIMIT 1")
+    if owner_email:
+        cursor.execute("SELECT * FROM exams WHERE owner_email = ? ORDER BY id ASC LIMIT 1", (owner_email.strip().lower(),))
+    else:
+        cursor.execute("SELECT * FROM exams ORDER BY id ASC LIMIT 1")
     exam = cursor.fetchone()
     conn.close()
     return dict(exam) if exam else None
+
+
+def get_exam_by_id(exam_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM exams WHERE id = ?", (exam_id,))
+    exam = cursor.fetchone()
+    conn.close()
+    return dict(exam) if exam else None
+
+
+def get_classes_for_owner(owner_email: str) -> List[Dict[str, Any]]:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    SELECT e.*, (SELECT COUNT(*) FROM answer_keys ak WHERE ak.exam_id = e.id) as answer_key_count
+    FROM exams e
+    WHERE e.owner_email = ?
+    ORDER BY e.id ASC
+    """, (owner_email.strip().lower(),))
+    rows = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+    return rows
+
+
+def create_class_for_owner(
+    owner_email: str,
+    title: str,
+    total_questions: int = 100,
+    marks_correct: float = 3.0,
+    negative_marks: float = 1.0,
+    pass_percentage: float = 36.0
+) -> Dict[str, Any]:
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("""
+    INSERT INTO exams (title, owner_email, total_questions, marks_correct, negative_marks, blank_marks, pass_percentage)
+    VALUES (?, ?, ?, ?, ?, 0.0, ?)
+    """, (title.strip(), owner_email.strip().lower(), total_questions, marks_correct, negative_marks, pass_percentage))
+    new_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return get_exam_by_id(new_id)
+
+
+def delete_class_for_owner(class_id: int, owner_email: str) -> bool:
+    classes = get_classes_for_owner(owner_email)
+    if len(classes) <= 1:
+        raise ValueError("कम से कम 1 Class होना अनिवार्य है।")
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM answer_keys WHERE exam_id = ?", (class_id,))
+    cursor.execute("DELETE FROM exams WHERE id = ? AND owner_email = ?", (class_id, owner_email.strip().lower()))
+    deleted = cursor.rowcount > 0
+    conn.commit()
+    conn.close()
+    return deleted
 
 def get_answer_key(exam_id: int = 1) -> Dict[str, str]:
     conn = get_db_connection()

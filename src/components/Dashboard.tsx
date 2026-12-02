@@ -10,11 +10,15 @@ import {
   Download, 
   ArrowRight, 
   Layers,
-  ArrowDownCircle
+  ArrowDownCircle,
+  Plus,
+  Trash2,
+  X
 } from 'lucide-react';
 import type { AnalyticsData, ScanResult } from '../types/omr';
 import { translations, type Language } from '../utils/translations';
 import { downloadExportFile } from '../utils/fileDownloader';
+import { omrApi } from '../services/omrApi';
 
 interface DashboardProps {
   analytics: AnalyticsData | null;
@@ -28,6 +32,10 @@ interface DashboardProps {
   setQuizName: (val: string) => void;
   examDate: string;
   setExamDate: (val: string) => void;
+  classes?: any[];
+  activeExamId?: number;
+  onSelectExamClass?: (exam: any) => void;
+  onRefreshClasses?: () => void;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({
@@ -42,6 +50,10 @@ export const Dashboard: React.FC<DashboardProps> = ({
   setQuizName,
   examDate,
   setExamDate,
+  classes = [],
+  activeExamId = 1,
+  onSelectExamClass,
+  onRefreshClasses,
 }) => {
   const t = translations[lang];
 
@@ -54,6 +66,46 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
   const [excelState, setExcelState] = useState<'idle' | 'downloading' | 'downloaded'>('idle');
   const [csvState, setCsvState] = useState<'idle' | 'downloading' | 'downloaded'>('idle');
+
+  const [showAddClass, setShowAddClass] = useState(false);
+  const [newClassTitle, setNewClassTitle] = useState('');
+  const [newTotalQ, setNewTotalQ] = useState(100);
+  const [newMarksRight, setNewMarksRight] = useState(1);
+  const [newNegMarks, setNewNegMarks] = useState(0);
+  const [creatingClass, setCreatingClass] = useState(false);
+
+  const handleCreateClass = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newClassTitle.trim()) return;
+    setCreatingClass(true);
+    try {
+      const res = await omrApi.createClass({
+        title: newClassTitle.trim(),
+        total_questions: newTotalQ,
+        marks_per_right: newMarksRight,
+        negative_marks: newNegMarks,
+      });
+      setNewClassTitle('');
+      setShowAddClass(false);
+      if (onRefreshClasses) await onRefreshClasses();
+      if (res.class && onSelectExamClass) onSelectExamClass(res.class);
+    } catch (err: any) {
+      alert(err.message || 'Class add failed');
+    } finally {
+      setCreatingClass(false);
+    }
+  };
+
+  const handleDeleteClass = async (clsId: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!confirm('क्या आप इस क्लास और उसकी Answer Key को हटाना चाहते हैं?')) return;
+    try {
+      await omrApi.deleteClass(clsId);
+      if (onRefreshClasses) await onRefreshClasses();
+    } catch (err: any) {
+      alert(err.message || 'Delete failed');
+    }
+  };
 
   const handleExportExcel = async () => {
     setExcelState('downloading');
@@ -173,7 +225,7 @@ export const Dashboard: React.FC<DashboardProps> = ({
 
       {/* 2. ACTIVE EXAM PROFILE SETUP PANEL (Step 1 Card - Matches Uploaded Image 1) */}
       <div className="bg-white border border-sky-200 rounded-3xl p-6 shadow-md space-y-5">
-        <div className="flex items-center justify-between pb-3.5 border-b border-sky-100">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 border-b border-sky-100">
           <div className="flex items-center space-x-3">
             <div className="p-2.5 rounded-xl bg-sky-100 text-sky-700">
               <Layers className="w-5 h-5" />
@@ -183,14 +235,110 @@ export const Dashboard: React.FC<DashboardProps> = ({
                 Step 1: {t.examProfile} (कक्षा, विषय व परीक्षा विवरण)
               </h2>
               <p className="text-xs text-slate-500 font-medium">
-                Type class, quiz, and date before scanning. Multi-page PDFs will evaluate 1 student sheet per page using this profile.
+                Select or add a Class below — its Answer Key &amp; Analytics activate automatically!
               </p>
             </div>
           </div>
-          <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full hidden sm:block">
-            Auto-linked to Scans
-          </span>
+          <button
+            type="button"
+            onClick={() => setShowAddClass(!showAddClass)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-sm transition"
+          >
+            {showAddClass ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            {showAddClass ? 'Close' : '+ Add Class'}
+          </button>
         </div>
+
+        {/* Multi-Class Selector Pills */}
+        {classes.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {classes.map((cls) => {
+              const isActive = cls.id === activeExamId;
+              return (
+                <div
+                  key={cls.id}
+                  onClick={() => onSelectExamClass?.(cls)}
+                  className={`cursor-pointer inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border text-xs font-black transition ${
+                    isActive
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-md'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-300 hover:bg-blue-50'
+                  }`}
+                >
+                  <span>{cls.title}</span>
+                  <span className={`text-[10px] px-1.5 py-0.5 rounded-md ${isActive ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                    {cls.total_questions}Q
+                  </span>
+                  {cls.id !== 1 && (
+                    <button
+                      type="button"
+                      onClick={(e) => handleDeleteClass(cls.id, e)}
+                      className={`p-0.5 rounded hover:bg-rose-500 hover:text-white ${isActive ? 'text-white/80' : 'text-slate-400'}`}
+                      title="Delete Class"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Inline Add Class Form */}
+        {showAddClass && (
+          <form onSubmit={handleCreateClass} className="bg-sky-50 border border-sky-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Class / Exam Name *</label>
+              <input
+                type="text"
+                required
+                value={newClassTitle}
+                onChange={(e) => setNewClassTitle(e.target.value)}
+                placeholder="उदा. Class 10th Science"
+                className="w-full px-3 py-2 rounded-xl border border-sky-300 bg-white text-xs font-bold text-slate-900 outline-none focus:border-blue-500"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Questions</label>
+              <input
+                type="number"
+                min={1}
+                max={200}
+                value={newTotalQ}
+                onChange={(e) => setNewTotalQ(Number(e.target.value) || 100)}
+                className="w-full px-3 py-2 rounded-xl border border-sky-300 bg-white text-xs font-bold text-slate-900 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">Marks (+ / -)</label>
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  step="0.25"
+                  value={newMarksRight}
+                  onChange={(e) => setNewMarksRight(Number(e.target.value))}
+                  className="w-1/2 px-2 py-2 rounded-xl border border-sky-300 bg-white text-xs font-bold text-slate-900 outline-none"
+                  title="Marks per right answer"
+                />
+                <input
+                  type="number"
+                  step="0.25"
+                  value={newNegMarks}
+                  onChange={(e) => setNewNegMarks(Number(e.target.value))}
+                  className="w-1/2 px-2 py-2 rounded-xl border border-sky-300 bg-white text-xs font-bold text-slate-900 outline-none"
+                  title="Negative marks per wrong answer"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={creatingClass}
+              className="py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow transition"
+            >
+              {creatingClass ? 'Saving...' : 'Save Class'}
+            </button>
+          </form>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
           {/* Class Textbox (No dropdown selection) */}

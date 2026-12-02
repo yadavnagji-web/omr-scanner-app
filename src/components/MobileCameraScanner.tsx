@@ -10,20 +10,25 @@ import {
   Sparkles,
   FileCheck2,
   Loader2,
-  KeyRound
+  KeyRound,
+  ArrowLeft
 } from 'lucide-react';
 import { omrApi, formatMarks } from '../services/omrApi';
 
 interface MobileCameraScannerProps {
   quizName: string;
+  activeExamId?: number;
   onScanSaved: () => void;
   onNavigateTab?: (tab: string) => void;
+  onBack?: () => void;
 }
 
 export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
   quizName,
+  activeExamId = 1,
   onScanSaved,
   onNavigateTab,
+  onBack,
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -122,12 +127,12 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
 
   useEffect(() => {
     omrApi
-      .getAnswerKey()
+      .getAnswerKey(activeExamId)
       .then((d) => setHasAnswerKey(Object.keys(d.answer_key || {}).length > 0))
       .catch(() => setHasAnswerKey(false));
     startCamera();
     return () => stopCamera();
-  }, [startCamera, stopCamera]);
+  }, [activeExamId, startCamera, stopCamera]);
 
   const toggleTorch = async () => {
     if (!streamRef.current) return;
@@ -168,7 +173,7 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
       const blob = await captureBlob();
       if (!blob) throw new Error('कैमरा फ्रेम प्राप्त नहीं हुआ');
 
-      const res = await omrApi.scanCameraFrame(blob, quizName);
+      const res = await omrApi.scanCameraFrame(blob, quizName, activeExamId);
       if (!res.success) {
         setScanError(res.error || 'OMR कोने स्पष्ट नहीं दिखे, कृपया पुनः प्रयास करें।');
         setStatusText('पुनः फोकस करें...');
@@ -182,7 +187,7 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
     } finally {
       setIsScanning(false);
     }
-  }, [isScanning, scanResult, quizName, onScanSaved]);
+  }, [isScanning, scanResult, quizName, activeExamId, onScanSaved]);
 
   // Auto-focus & auto-capture polling loop
   useEffect(() => {
@@ -230,61 +235,53 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
     setStatusText('अगली OMR शीट के 4 काले कोने फ्रेम में लाएं...');
   };
 
+  const handleBack = () => {
+    stopCamera();
+    if (onBack) {
+      onBack();
+    } else if (onNavigateTab) {
+      onNavigateTab('dashboard');
+    }
+  };
+
   return (
-    <div className="space-y-4 max-w-3xl mx-auto">
-      {!hasAnswerKey && (
-        <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <KeyRound className="w-6 h-6 text-amber-600 flex-shrink-0" />
-            <div className="text-sm font-bold text-amber-900">
-              पहले Answer Key सेट करें, तभी लाइव कैमरा स्कैनिंग अंकों की गणना कर पाएगी।
-            </div>
-          </div>
-          {onNavigateTab && (
-            <button
-              onClick={() => onNavigateTab('answer-key')}
-              className="px-4 py-2 bg-amber-600 text-white rounded-xl text-xs font-extrabold shadow"
-            >
-              Answer Key भरें
-            </button>
-          )}
-        </div>
-      )}
+    <div className="fixed inset-0 z-50 bg-black flex flex-col overflow-hidden">
+      {/* Top Floating Camera Bar */}
+      <div className="bg-black/80 backdrop-blur-md text-white px-3 py-2.5 flex items-center justify-between border-b border-white/10 shrink-0 z-20">
+        <button
+          onClick={handleBack}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-black transition"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Back
+        </button>
 
-      {/* Header Controls */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-3 sm:p-4 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="p-2 bg-blue-600 text-white rounded-xl">
-            <Camera className="w-5 h-5" />
+        <div className="text-center">
+          <div className="text-xs font-black tracking-wide text-white flex items-center justify-center gap-1.5">
+            <Camera className="w-3.5 h-3.5 text-sky-400" />
+            <span>Live OMR Camera</span>
           </div>
-          <div>
-            <h2 className="font-black text-slate-800 text-sm sm:text-base">
-              लाइव मोबाइल ऑटो-स्कैनर (ZipGrade मोड)
-            </h2>
-            <p className="text-[11px] text-slate-500">
-              Auto-Focus • Printed Roll No OCR • Auto Save to Google Sheet
-            </p>
-          </div>
+          <div className="text-[10px] text-slate-300 truncate max-w-[140px]">{quizName}</div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             onClick={() => setAutoCapture(!autoCapture)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition flex items-center gap-1.5 ${
+            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-black border transition flex items-center gap-1 ${
               autoCapture
-                ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
-                : 'bg-slate-100 border-slate-300 text-slate-600'
+                ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                : 'bg-white/10 border-white/20 text-slate-300'
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            Auto-Scan: {autoCapture ? 'ON' : 'OFF'}
+            <Sparkles className="w-3 h-3" />
+            {autoCapture ? 'Auto' : 'Manual'}
           </button>
 
           {torchSupported && (
             <button
               onClick={toggleTorch}
-              className={`p-2 rounded-xl border ${
-                torchOn ? 'bg-amber-400 text-slate-950 border-amber-500' : 'bg-slate-100 text-slate-700 border-slate-300'
+              className={`p-1.5 rounded-xl border ${
+                torchOn ? 'bg-amber-400 text-slate-950 border-amber-500' : 'bg-white/10 text-white border-white/20'
               }`}
               title="Flashlight"
             >
@@ -294,9 +291,30 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
         </div>
       </div>
 
+      {!hasAnswerKey && !scanResult && (
+        <div className="bg-amber-500 text-slate-950 px-3 py-2 flex items-center justify-between gap-2 text-xs font-black shrink-0 z-20">
+          <div className="flex items-center gap-2">
+            <KeyRound className="w-4 h-4 shrink-0" />
+            <span>पहले Answer Key सेट करें, तभी लाइव स्कैनिंग चलेगी।</span>
+          </div>
+          {onNavigateTab && (
+            <button
+              onClick={() => {
+                stopCamera();
+                onNavigateTab('answer-key');
+              }}
+              className="px-2.5 py-1 bg-slate-950 text-white rounded-lg text-[11px] font-black shrink-0"
+            >
+              Answer Key भरें
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Camera Viewfinder OR ZipGrade Result Overlay */}
       {scanResult ? (
-        <div className="bg-white rounded-3xl shadow-xl border-2 border-emerald-400 overflow-hidden animate-fadeIn">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-6 bg-slate-950">
+          <div className="max-w-2xl mx-auto bg-white rounded-3xl shadow-xl border-2 border-emerald-400 overflow-hidden animate-fadeIn">
           {/* Top Save Banner */}
           <div className="bg-gradient-to-r from-emerald-600 to-teal-600 text-white px-4 py-3 flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -385,17 +403,27 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
               </div>
             )}
 
-            <button
-              onClick={handleScanNext}
-              className="w-full py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-base shadow-lg flex items-center justify-center gap-2 transition active:scale-[0.98]"
-            >
-              <Scan className="w-5 h-5" />
-              अगली OMR शीट स्कैन करें (Scan Next Sheet)
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                onClick={handleScanNext}
+                className="flex-1 py-3.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-black text-sm sm:text-base shadow-lg flex items-center justify-center gap-2 transition active:scale-[0.98]"
+              >
+                <Scan className="w-5 h-5" />
+                अगली OMR शीट स्कैन करें
+              </button>
+              <button
+                onClick={handleBack}
+                className="px-5 py-3.5 rounded-2xl bg-slate-200 hover:bg-slate-300 text-slate-800 font-black text-sm flex items-center justify-center gap-2 transition"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Back
+              </button>
+            </div>
+          </div>
           </div>
         </div>
       ) : (
-        <div className="relative bg-black rounded-3xl overflow-hidden shadow-2xl border-2 border-slate-800 aspect-[3/4] sm:aspect-[4/3] max-h-[72vh] mx-auto">
+        <div className="flex-1 relative bg-black overflow-hidden">
           {cameraError ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-white space-y-4">
               <AlertTriangle className="w-12 h-12 text-amber-400" />

@@ -56,39 +56,51 @@ def set_certificate_slide_url(url_or_id: str) -> Dict[str, Any]:
     return {"updated": True, "slide_id": sid, "slide_url": f"https://docs.google.com/presentation/d/{sid}/edit", "size_bytes": len(data)}
 
 
-def ensure_certificate_template() -> str:
+def get_slide_pdf_path(slide_id: Optional[str] = None) -> str:
+    sid = slide_id or get_active_slide_id()
+    if sid == DEFAULT_SLIDE_ID and os.path.exists(CERT_TEMPLATE_PATH):
+        return CERT_TEMPLATE_PATH
+    return os.path.join(BASE_DIR, "omr", "templates", f"cert_{sid}.pdf")
+
+
+def ensure_certificate_template(slide_id: Optional[str] = None) -> str:
     """Downloads the certificate PDF from Google Slides if missing locally."""
-    os.makedirs(os.path.dirname(CERT_TEMPLATE_PATH), exist_ok=True)
-    if not os.path.exists(CERT_TEMPLATE_PATH) or os.path.getsize(CERT_TEMPLATE_PATH) < 1000:
-        sid = get_active_slide_id()
+    sid = slide_id or get_active_slide_id()
+    target_path = get_slide_pdf_path(sid)
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    if not os.path.exists(target_path) or os.path.getsize(target_path) < 1000:
         url = f"https://docs.google.com/presentation/d/{sid}/export?format=pdf"
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=20) as resp:
-            with open(CERT_TEMPLATE_PATH, "wb") as f:
+            with open(target_path, "wb") as f:
                 f.write(resp.read())
-    return CERT_TEMPLATE_PATH
+    return target_path
 
 
-def refresh_certificate_template() -> Dict[str, Any]:
+def refresh_certificate_template(slide_id: Optional[str] = None) -> Dict[str, Any]:
     """Force re-downloads the latest design from active Google Slide."""
-    sid = get_active_slide_id()
+    sid = slide_id or get_active_slide_id()
+    target_path = get_slide_pdf_path(sid)
     url = f"https://docs.google.com/presentation/d/{sid}/export?format=pdf"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         data = resp.read()
-    os.makedirs(os.path.dirname(CERT_TEMPLATE_PATH), exist_ok=True)
-    with open(CERT_TEMPLATE_PATH, "wb") as f:
+    os.makedirs(os.path.dirname(target_path), exist_ok=True)
+    with open(target_path, "wb") as f:
         f.write(data)
     return {"refreshed": True, "slide_id": sid, "size_bytes": len(data)}
 
 
-def generate_level_rankings(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]:
+def generate_level_rankings(
+    sheet_id: str = DEFAULT_SHEET_ID,
+    owner_email: str = "yadavyuva57@gmail.com",
+    apps_script_url: Optional[str] = None
+) -> Dict[str, Any]:
     """
     Computes Dense Ranking (1, 1, 2, 2, 3...) separately for each Level.
-    If multiple students have the same marks, they receive the exact same rank.
-    All students with Rank 1, 2, or 3 (regardless of tie count) are included in the Topper List.
     """
-    students = get_all_sheet_students()
+    owner = (owner_email or "yadavyuva57@gmail.com").strip().lower()
+    students = get_all_sheet_students(owner_email=owner)
     scored = [s for s in students if s.get("marks") is not None]
     if not scored:
         raise ValueError("Google Sheet में अभी किसी भी छात्र के अंक (Marks) दर्ज नहीं हैं, इसलिए Topper List नहीं बनाई जा सकती। कृपया पहले OMR शीट स्कैन करें।")
@@ -125,7 +137,7 @@ def generate_level_rankings(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]:
                 prev_marks = m
             s["rank"] = current_rank
 
-            c.execute("UPDATE sheet_students SET rank = ? WHERE roll_no = ?", (current_rank, s["roll_no"]))
+            c.execute("UPDATE sheet_students SET rank = ? WHERE owner_email = ? AND roll_no = ?", (current_rank, owner, s["roll_no"]))
             ranked_all.append(s)
 
             if current_rank in (1, 2, 3):
@@ -136,24 +148,25 @@ def generate_level_rankings(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]:
     conn.commit()
     conn.close()
 
-    # Push rankings to Google Sheet
-    push_res = push_all_rankings_to_google_sheet(ranked_all, sheet_id=sheet_id)
-
-    # Generate Topper List PDF
-    generate_topper_list_pdf(toppers_by_level, TOPPER_PDF_PATH)
+    push_res = push_all_rankings_to_google_sheet(ranked_all, sheet_id=sheet_id, owner_email=owner, apps_script_url=apps_script_url)
+    safe_owner = re.sub(r"[^a-zA-Z0-9]", "_", owner)
+    pdf_fname = "topper_list_all_levels.pdf" if owner == "yadavyuva57@gmail.com" else f"topper_list_{safe_owner}.pdf"
+    pdf_out = os.path.join(BASE_DIR, "uploads", pdf_fname)
+    generate_topper_list_pdf(toppers_by_level, pdf_out)
 
     return {
         "total_ranked": len(ranked_all),
         "levels_count": len(by_level),
         "toppers_by_level": toppers_by_level,
         "google_sheet_sync": push_res,
-        "topper_pdf_url": "/uploads/topper_list_all_levels.pdf"
+        "topper_pdf_url": f"/uploads/{pdf_fname}"
     }
 
 
-def rebuild_topper_pdf_from_db() -> Dict[str, Any]:
+def rebuild_topper_pdf_from_db(owner_email: str = "yadavyuva57@gmail.com") -> Dict[str, Any]:
     """Rebuilds Topper List PDF from current DB ranks after edit/delete."""
-    students = get_all_sheet_students()
+    owner = (owner_email or "yadavyuva57@gmail.com").strip().lower()
+    students = get_all_sheet_students(owner_email=owner)
     toppers_by_level: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     for s in students:
         if s.get("marks") is not None and s.get("rank") in (1, 2, 3):
@@ -163,12 +176,16 @@ def rebuild_topper_pdf_from_db() -> Dict[str, Any]:
     for lvl in toppers_by_level:
         toppers_by_level[lvl].sort(key=lambda x: (int(x["rank"]), -float(x["marks"])))
 
+    safe_owner = re.sub(r"[^a-zA-Z0-9]", "_", owner)
+    pdf_fname = "topper_list_all_levels.pdf" if owner == "yadavyuva57@gmail.com" else f"topper_list_{safe_owner}.pdf"
+    pdf_out = os.path.join(BASE_DIR, "uploads", pdf_fname)
+
     if toppers_by_level:
-        generate_topper_list_pdf(dict(toppers_by_level), TOPPER_PDF_PATH)
-        return {"has_toppers": True, "topper_pdf_url": "/uploads/topper_list_all_levels.pdf"}
+        generate_topper_list_pdf(dict(toppers_by_level), pdf_out)
+        return {"has_toppers": True, "topper_pdf_url": f"/uploads/{pdf_fname}"}
     else:
-        if os.path.exists(TOPPER_PDF_PATH):
-            os.remove(TOPPER_PDF_PATH)
+        if os.path.exists(pdf_out):
+            os.remove(pdf_out)
         return {"has_toppers": False, "topper_pdf_url": None}
 
 
@@ -250,12 +267,12 @@ def generate_topper_list_pdf(toppers_by_level: Dict[str, List[Dict[str, Any]]], 
     return out_path
 
 
-def generate_certificate_pdf(student: Dict[str, Any]) -> bytes:
+def generate_certificate_pdf(student: Dict[str, Any], slide_id: Optional[str] = None) -> bytes:
     """
     Fills {Name}, {Father Name}, {Village}, {Rank}, {Marks}, {Perc}, {RollNo}
     into the Google Slide certificate template PDF and returns PDF bytes.
     """
-    template_path = ensure_certificate_template()
+    template_path = ensure_certificate_template(slide_id=slide_id)
     doc = pymupdf.open(template_path)
     page = doc[0]
 

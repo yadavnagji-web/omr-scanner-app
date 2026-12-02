@@ -17,13 +17,18 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CREDENTIALS_PATH = os.path.join(BASE_DIR, "credentials.json")
 
 
+ADMIN_OWNER_EMAIL = os.environ.get("ADMIN_EMAIL", "yadavyuva57@gmail.com").strip().lower()
+
+
 def init_sheet_tables():
-    """Ensure local mirror table for Google Sheet students exists."""
+    """Ensure local mirror table for Google Sheet students exists with multi-account isolation."""
     conn = get_db_connection()
     c = conn.cursor()
     c.execute("""
     CREATE TABLE IF NOT EXISTS sheet_students (
-        roll_no TEXT PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner_email TEXT DEFAULT 'yadavyuva57@gmail.com',
+        roll_no TEXT NOT NULL,
         row_index INTEGER,
         timestamp TEXT,
         level TEXT,
@@ -45,13 +50,58 @@ def init_sheet_tables():
         rank INTEGER,
         scan_status TEXT DEFAULT 'PENDING',
         synced_to_sheet INTEGER DEFAULT 0,
-        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(owner_email, roll_no)
     )
     """)
-    try:
-        c.execute("ALTER TABLE sheet_students ADD COLUMN total_marks REAL DEFAULT 300.0")
-    except Exception:
-        pass
+    # Check if old single-column PK schema exists (missing owner_email)
+    c.execute("PRAGMA table_info(sheet_students)")
+    cols = [r["name"] for r in c.fetchall()]
+    if "owner_email" not in cols:
+        c.execute("""
+        CREATE TABLE sheet_students_v2 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner_email TEXT DEFAULT 'yadavyuva57@gmail.com',
+            roll_no TEXT NOT NULL,
+            row_index INTEGER,
+            timestamp TEXT,
+            level TEXT,
+            name TEXT,
+            father_name TEXT,
+            mother_name TEXT,
+            dob TEXT,
+            student_class TEXT,
+            mobile TEXT,
+            block TEXT,
+            village TEXT,
+            payment TEXT,
+            aadhaar TEXT,
+            total_marks REAL DEFAULT 300.0,
+            marks REAL,
+            correct INTEGER,
+            wrong INTEGER,
+            percentage REAL,
+            rank INTEGER,
+            scan_status TEXT DEFAULT 'PENDING',
+            synced_to_sheet INTEGER DEFAULT 0,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(owner_email, roll_no)
+        )
+        """)
+        c.execute("""
+        INSERT INTO sheet_students_v2 (
+            owner_email, roll_no, row_index, timestamp, level, name, father_name, mother_name,
+            dob, student_class, mobile, block, village, payment, aadhaar,
+            total_marks, marks, correct, wrong, percentage, rank, scan_status, synced_to_sheet, updated_at
+        )
+        SELECT
+            ?, roll_no, row_index, timestamp, level, name, father_name, mother_name,
+            dob, student_class, mobile, block, village, payment, aadhaar,
+            COALESCE(total_marks, 300.0), marks, correct, wrong, percentage, rank, scan_status, synced_to_sheet, updated_at
+        FROM sheet_students
+        """, (ADMIN_OWNER_EMAIL,))
+        c.execute("DROP TABLE sheet_students")
+        c.execute("ALTER TABLE sheet_students_v2 RENAME TO sheet_students")
     conn.commit()
     conn.close()
 
@@ -167,8 +217,11 @@ def fetch_sheet_rows(sheet_id: str = DEFAULT_SHEET_ID) -> Tuple[List[List[str]],
     return rows, "public_csv"
 
 
-def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]:
-    """Pulls all student rows from Google Sheet into local SQLite mirror."""
+def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID, owner_email: str = ADMIN_OWNER_EMAIL) -> Dict[str, Any]:
+    """Pulls all student rows from Google Sheet into local SQLite mirror for owner_email."""
+    if not sheet_id:
+        raise ValueError("इस अकाउंट के लिए कोई Google Sheet ID सेट नहीं है।")
+    owner = (owner_email or ADMIN_OWNER_EMAIL).strip().lower()
     rows, source = fetch_sheet_rows(sheet_id)
     if not rows:
         return {"synced": 0, "source": source, "students": []}
@@ -188,9 +241,8 @@ def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]
         if not roll_no:
             continue
 
-        # Pad row to at least 20 columns (A..M student info, N..T result columns)
         padded = list(row) + [""] * max(0, 20 - len(row))
-        sheet_row_num = idx + 1  # 1-based row number in Google Sheet
+        sheet_row_num = idx + 1
 
         total_marks = _parse_float(padded[13]) or 300.0
         marks = _parse_float(padded[14])
@@ -200,8 +252,10 @@ def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]
         rank = _parse_int(padded[18])
         scan_status = padded[19].strip() if padded[19].strip() else ("SCANNED" if marks is not None else "PENDING")
 
-        # Preserve local marks if sheet doesn't have marks yet
-        c.execute("SELECT marks, correct, wrong, percentage, rank, scan_status FROM sheet_students WHERE roll_no = ?", (roll_no,))
+        c.execute(
+            "SELECT marks, correct, wrong, percentage, rank, scan_status FROM sheet_students WHERE owner_email = ? AND roll_no = ?",
+            (owner, roll_no)
+        )
         existing = c.fetchone()
         if existing and marks is None and existing["marks"] is not None:
             marks = existing["marks"]
@@ -213,11 +267,11 @@ def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]
 
         c.execute("""
         INSERT INTO sheet_students (
-            roll_no, row_index, timestamp, level, name, father_name, mother_name,
+            owner_email, roll_no, row_index, timestamp, level, name, father_name, mother_name,
             dob, student_class, mobile, block, village, payment, aadhaar,
-            marks, correct, wrong, percentage, rank, scan_status, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-        ON CONFLICT(roll_no) DO UPDATE SET
+            total_marks, marks, correct, wrong, percentage, rank, scan_status, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(owner_email, roll_no) DO UPDATE SET
             row_index=excluded.row_index,
             timestamp=excluded.timestamp,
             level=excluded.level,
@@ -239,12 +293,12 @@ def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]
             scan_status=CASE WHEN excluded.marks IS NOT NULL THEN excluded.scan_status ELSE sheet_students.scan_status END,
             updated_at=CURRENT_TIMESTAMP
         """, (
-            roll_no, sheet_row_num,
+            owner, roll_no, sheet_row_num,
             padded[0].strip(), padded[2].strip(), padded[3].strip(),
             padded[4].strip(), padded[5].strip(), padded[6].strip(),
             padded[7].strip(), padded[8].strip(), padded[9].strip(),
             padded[10].strip(), padded[11].strip(), padded[12].strip(),
-            marks, correct, wrong, percentage, rank, scan_status
+            total_marks, marks, correct, wrong, percentage, rank, scan_status
         ))
         count += 1
 
@@ -253,24 +307,30 @@ def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]
     return {"synced": count, "source": source, "has_header": has_header}
 
 
-def get_student_by_roll(roll_no: str, auto_sync: bool = True, sheet_id: str = DEFAULT_SHEET_ID) -> Optional[Dict[str, Any]]:
-    """Looks up a student by Roll No. Syncs from Google Sheet if not found locally."""
+def get_student_by_roll(
+    roll_no: str,
+    auto_sync: bool = True,
+    sheet_id: str = DEFAULT_SHEET_ID,
+    owner_email: str = ADMIN_OWNER_EMAIL
+) -> Optional[Dict[str, Any]]:
+    """Looks up a student by Roll No for owner_email."""
     clean_roll = str(roll_no).strip()
+    owner = (owner_email or ADMIN_OWNER_EMAIL).strip().lower()
     if not clean_roll:
         return None
 
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM sheet_students WHERE roll_no = ?", (clean_roll,))
+    c.execute("SELECT * FROM sheet_students WHERE owner_email = ? AND roll_no = ?", (owner, clean_roll))
     row = c.fetchone()
     conn.close()
 
-    if not row and auto_sync:
+    if not row and auto_sync and sheet_id:
         try:
-            sync_students_from_sheet(sheet_id)
+            sync_students_from_sheet(sheet_id, owner_email=owner)
             conn = get_db_connection()
             c = conn.cursor()
-            c.execute("SELECT * FROM sheet_students WHERE roll_no = ?", (clean_roll,))
+            c.execute("SELECT * FROM sheet_students WHERE owner_email = ? AND roll_no = ?", (owner, clean_roll))
             row = c.fetchone()
             conn.close()
         except Exception as e:
@@ -279,17 +339,21 @@ def get_student_by_roll(roll_no: str, auto_sync: bool = True, sheet_id: str = DE
     return dict(row) if row else None
 
 
-def get_all_sheet_students() -> List[Dict[str, Any]]:
+def get_all_sheet_students(owner_email: str = ADMIN_OWNER_EMAIL) -> List[Dict[str, Any]]:
+    owner = (owner_email or ADMIN_OWNER_EMAIL).strip().lower()
     conn = get_db_connection()
     c = conn.cursor()
-    c.execute("SELECT * FROM sheet_students ORDER BY CAST(roll_no AS INTEGER) ASC, roll_no ASC")
+    c.execute(
+        "SELECT * FROM sheet_students WHERE owner_email = ? ORDER BY CAST(roll_no AS INTEGER) ASC, roll_no ASC",
+        (owner,)
+    )
     rows = [dict(r) for r in c.fetchall()]
     conn.close()
     return rows
 
 
-def _push_rows_via_apps_script(rows_payload: List[Dict[str, Any]]) -> Tuple[bool, Optional[str]]:
-    url = get_apps_script_url()
+def _push_rows_via_apps_script(rows_payload: List[Dict[str, Any]], apps_script_url: Optional[str] = None) -> Tuple[bool, Optional[str]]:
+    url = apps_script_url or get_apps_script_url()
     if not url:
         return False, "Apps Script URL not configured"
     try:
@@ -311,17 +375,20 @@ def save_student_marks_to_sheet(
     wrong: int,
     percentage: float,
     total_marks: float = 300.0,
-    sheet_id: str = DEFAULT_SHEET_ID
+    sheet_id: str = DEFAULT_SHEET_ID,
+    owner_email: str = ADMIN_OWNER_EMAIL,
+    apps_script_url: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Saves scanned marks to local SQLite mirror AND pushes ONLY result columns (N:T)
     to live Google Sheet without disturbing any existing student data (columns A:M).
     """
     clean_roll = str(roll_no).strip()
+    owner = (owner_email or ADMIN_OWNER_EMAIL).strip().lower()
     marks_r = round(float(marks), 2)
     perc_r = round(float(percentage), 2)
     total_r = round(float(total_marks), 2)
-    student = get_student_by_roll(clean_roll, auto_sync=True, sheet_id=sheet_id)
+    student = get_student_by_roll(clean_roll, auto_sync=True, sheet_id=sheet_id, owner_email=owner)
 
     conn = get_db_connection()
     c = conn.cursor()
@@ -329,25 +396,26 @@ def save_student_marks_to_sheet(
         c.execute("""
         UPDATE sheet_students
         SET total_marks = ?, marks = ?, correct = ?, wrong = ?, percentage = ?, scan_status = 'SCANNED', synced_to_sheet = 0, updated_at = CURRENT_TIMESTAMP
-        WHERE roll_no = ?
-        """, (total_r, marks_r, correct, wrong, perc_r, clean_roll))
+        WHERE owner_email = ? AND roll_no = ?
+        """, (total_r, marks_r, correct, wrong, perc_r, owner, clean_roll))
     else:
         c.execute("""
-        INSERT INTO sheet_students (roll_no, name, level, total_marks, marks, correct, wrong, percentage, scan_status, synced_to_sheet)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'SCANNED_UNLINKED', 0)
-        """, (clean_roll, f"Unknown ({clean_roll})", "UNASSIGNED", total_r, marks_r, correct, wrong, perc_r))
+        INSERT INTO sheet_students (owner_email, roll_no, name, level, total_marks, marks, correct, wrong, percentage, scan_status, synced_to_sheet)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SCANNED_UNLINKED', 0)
+        """, (owner, clean_roll, f"Unknown ({clean_roll})", "UNASSIGNED", total_r, marks_r, correct, wrong, perc_r))
     conn.commit()
     conn.close()
 
     sheet_updated = False
     sheet_error = None
     client = _get_gspread_client()
-    if client and student and student.get("row_index"):
+    script_url = apps_script_url or (get_apps_script_url() if owner == ADMIN_OWNER_EMAIL else None)
+
+    if client and sheet_id and student and student.get("row_index"):
         try:
             sh = client.open_by_key(sheet_id)
             ws = sh.get_worksheet(0)
             row_idx = int(student["row_index"])
-            # Update ONLY columns N:T (14 to 20): Total_Marks, Marks, Correct, Wrong, Percentage, Rank(keep), Scan_Status
             ws.update(
                 f"N{row_idx}:T{row_idx}",
                 [[total_r, marks_r, correct, wrong, perc_r, student.get("rank") or "", "SCANNED"]]
@@ -356,7 +424,7 @@ def save_student_marks_to_sheet(
         except Exception as e:
             sheet_error = str(e)
             print(f"[GoogleSheets] Write error for Roll {clean_roll}: {e}")
-    elif get_apps_script_url():
+    elif script_url:
         ok, err = _push_rows_via_apps_script([{
             "roll_no": clean_roll,
             "row_index": student.get("row_index") if student else None,
@@ -367,17 +435,17 @@ def save_student_marks_to_sheet(
             "percentage": perc_r,
             "rank": student.get("rank") if student else "",
             "scan_status": "SCANNED"
-        }])
+        }], apps_script_url=script_url)
         sheet_updated = ok
         sheet_error = err
 
     if sheet_updated:
         conn = get_db_connection()
-        conn.execute("UPDATE sheet_students SET synced_to_sheet = 1 WHERE roll_no = ?", (clean_roll,))
+        conn.execute("UPDATE sheet_students SET synced_to_sheet = 1 WHERE owner_email = ? AND roll_no = ?", (owner, clean_roll))
         conn.commit()
         conn.close()
 
-    updated_student = get_student_by_roll(clean_roll, auto_sync=False)
+    updated_student = get_student_by_roll(clean_roll, auto_sync=False, owner_email=owner)
     return {
         "saved_local": True,
         "saved_google_sheet": sheet_updated,
@@ -386,10 +454,18 @@ def save_student_marks_to_sheet(
     }
 
 
-def push_all_rankings_to_google_sheet(students: List[Dict[str, Any]], sheet_id: str = DEFAULT_SHEET_ID) -> Dict[str, Any]:
+def push_all_rankings_to_google_sheet(
+    students: List[Dict[str, Any]],
+    sheet_id: str = DEFAULT_SHEET_ID,
+    owner_email: str = ADMIN_OWNER_EMAIL,
+    apps_script_url: Optional[str] = None
+) -> Dict[str, Any]:
     """Batch updates ONLY result columns (N:T) in Google Sheet without disturbing columns A:M."""
+    owner = (owner_email or ADMIN_OWNER_EMAIL).strip().lower()
     client = _get_gspread_client()
-    if client:
+    script_url = apps_script_url or (get_apps_script_url() if owner == ADMIN_OWNER_EMAIL else None)
+
+    if client and sheet_id:
         try:
             sh = client.open_by_key(sheet_id)
             ws = sh.get_worksheet(0)
@@ -413,14 +489,14 @@ def push_all_rankings_to_google_sheet(students: List[Dict[str, Any]], sheet_id: 
             if batch_data:
                 ws.batch_update(batch_data)
                 conn = get_db_connection()
-                conn.execute("UPDATE sheet_students SET synced_to_sheet = 1 WHERE marks IS NOT NULL")
+                conn.execute("UPDATE sheet_students SET synced_to_sheet = 1 WHERE owner_email = ? AND marks IS NOT NULL", (owner,))
                 conn.commit()
                 conn.close()
             return {"pushed": True, "updated_rows": len(batch_data)}
         except Exception as e:
             return {"pushed": False, "reason": str(e)}
 
-    if get_apps_script_url():
+    if script_url:
         payload = [
             {
                 "roll_no": s["roll_no"],
@@ -435,10 +511,10 @@ def push_all_rankings_to_google_sheet(students: List[Dict[str, Any]], sheet_id: 
             }
             for s in students
         ]
-        ok, err = _push_rows_via_apps_script(payload)
+        ok, err = _push_rows_via_apps_script(payload, apps_script_url=script_url)
         if ok:
             conn = get_db_connection()
-            conn.execute("UPDATE sheet_students SET synced_to_sheet = 1 WHERE marks IS NOT NULL")
+            conn.execute("UPDATE sheet_students SET synced_to_sheet = 1 WHERE owner_email = ? AND marks IS NOT NULL", (owner,))
             conn.commit()
             conn.close()
             return {"pushed": True, "updated_rows": len(payload)}

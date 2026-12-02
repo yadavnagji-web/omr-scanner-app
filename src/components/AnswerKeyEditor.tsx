@@ -19,9 +19,17 @@ interface AnswerKeyEditorProps {
   onKeySaved?: () => void;
   lang: Language;
   onNavigateTab?: (tab: string) => void;
+  activeExamId?: number;
+  activeClassName?: string;
 }
 
-export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({ onKeySaved, lang, onNavigateTab }) => {
+export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({
+  onKeySaved,
+  lang,
+  onNavigateTab,
+  activeExamId = 1,
+  activeClassName = 'Default',
+}) => {
   const t = translations[lang];
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sheetInputRef = useRef<HTMLInputElement>(null);
@@ -36,11 +44,11 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({ onKeySaved, la
 
   useEffect(() => {
     loadKey();
-  }, []);
+  }, [activeExamId]);
 
   const loadKey = async () => {
     try {
-      const data = await omrApi.getAnswerKey();
+      const data = await omrApi.getAnswerKey(activeExamId);
       setAnswers(data.answer_key || {});
     } catch {
       // ignore
@@ -66,8 +74,8 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({ onKeySaved, la
     setSuccessMsg(null);
 
     try {
-      await omrApi.saveAnswerKey(answers);
-      setSuccessMsg(`✓ उत्तर कुंजी सहेजी गई (${Object.keys(answers).length}/100 प्रश्न अपडेट)`);
+      await omrApi.saveAnswerKey(answers, activeExamId);
+      setSuccessMsg(`✓ [${activeClassName}] उत्तर कुंजी सहेजी गई (${Object.keys(answers).length}/100 प्रश्न अपडेट)`);
       if (onKeySaved) onKeySaved();
       setTimeout(() => setSuccessMsg(null), 3500);
     } catch (err: any) {
@@ -80,7 +88,7 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({ onKeySaved, la
   const handleClearKey = async () => {
     if (!window.confirm('क्या आप उत्तर कुंजी के सभी 100 प्रश्नों को साफ़ (Clear) करना चाहते हैं?')) return;
     try {
-      await omrApi.clearAnswerKey();
+      await omrApi.clearAnswerKey(activeExamId);
       setAnswers({});
       setSuccessMsg('उत्तर कुंजी साफ़ कर दी गई है।');
       if (onKeySaved) onKeySaved();

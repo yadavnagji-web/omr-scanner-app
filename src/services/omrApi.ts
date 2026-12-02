@@ -39,7 +39,8 @@ export const omrApi = {
     pageNumber: number = 1,
     manualCorners?: number[][],
     studentClass?: string,
-    quizName?: string
+    quizName?: string,
+    examId: number = 1
   ): Promise<any> {
     const res = await fetch(`${API_BASE}/process-page`, {
       method: 'POST',
@@ -50,6 +51,7 @@ export const omrApi = {
         manual_corners: manualCorners,
         student_class: studentClass,
         quiz_name: quizName,
+        exam_id: examId,
       }),
     });
     if (!res.ok) {
@@ -59,7 +61,7 @@ export const omrApi = {
     return res.json();
   },
 
-  async startBulkProcess(batchId: string, studentClass?: string, quizName?: string): Promise<any> {
+  async startBulkProcess(batchId: string, studentClass?: string, quizName?: string, examId: number = 1): Promise<any> {
     const res = await fetch(`${API_BASE}/process`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -67,6 +69,7 @@ export const omrApi = {
         batch_id: batchId,
         student_class: studentClass,
         quiz_name: quizName,
+        exam_id: examId,
       }),
     });
     if (!res.ok) throw new Error('Failed to start bulk scan');
@@ -79,11 +82,12 @@ export const omrApi = {
     return res.json();
   },
 
-  async getResults(params?: { batch_id?: string; status?: string; search?: string }): Promise<ScanResult[]> {
+  async getResults(params?: { batch_id?: string; status?: string; search?: string; exam_id?: number }): Promise<ScanResult[]> {
     const query = new URLSearchParams();
     if (params?.batch_id) query.append('batch_id', params.batch_id);
     if (params?.status) query.append('status', params.status);
     if (params?.search) query.append('search', params.search);
+    if (params?.exam_id !== undefined) query.append('exam_id', String(params.exam_id));
 
     const res = await fetch(`${API_BASE}/results?${query.toString()}`);
     if (!res.ok) throw new Error('Failed to load results');
@@ -125,24 +129,61 @@ export const omrApi = {
     return res.json();
   },
 
-  async getAnswerKey(): Promise<{ exam_id: number; answer_key: Record<string, string>; total_set: number }> {
-    const res = await fetch(`${API_BASE}/answer-key`);
+  async getClasses(): Promise<{ classes: any[] }> {
+    const res = await fetch(`${API_BASE}/classes`, { headers: { ...getAuthHeaders() } });
+    if (!res.ok) throw new Error('Failed to load classes');
+    return res.json();
+  },
+
+  async createClass(payload: {
+    title: string;
+    total_questions?: number;
+    marks_per_right?: number;
+    negative_marks?: number;
+    pass_percentage?: number;
+  }): Promise<{ success: boolean; class: any }> {
+    const res = await fetch(`${API_BASE}/classes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Failed to create class');
+    }
+    return res.json();
+  },
+
+  async deleteClass(classId: number): Promise<any> {
+    const res = await fetch(`${API_BASE}/classes/${classId}`, {
+      method: 'DELETE',
+      headers: { ...getAuthHeaders() },
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Failed to delete class');
+    }
+    return res.json();
+  },
+
+  async getAnswerKey(examId: number = 1): Promise<{ exam_id: number; answer_key: Record<string, string>; total_set: number }> {
+    const res = await fetch(`${API_BASE}/answer-key?exam_id=${examId}`);
     if (!res.ok) throw new Error('Failed to load answer key');
     return res.json();
   },
 
-  async saveAnswerKey(answers: Record<string, string>): Promise<any> {
-    const res = await fetch(`${API_BASE}/answer-key`, {
+  async saveAnswerKey(answers: Record<string, string>, examId: number = 1): Promise<any> {
+    const res = await fetch(`${API_BASE}/answer-key?exam_id=${examId}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ answers }),
+      body: JSON.stringify({ answers, exam_id: examId }),
     });
     if (!res.ok) throw new Error('Failed to save answer key');
     return res.json();
   },
 
-  async clearAnswerKey(): Promise<any> {
-    const res = await fetch(`${API_BASE}/answer-key/clear`, { method: 'POST' });
+  async clearAnswerKey(examId: number = 1): Promise<any> {
+    const res = await fetch(`${API_BASE}/answer-key/clear?exam_id=${examId}`, { method: 'POST' });
     if (!res.ok) throw new Error('Failed to clear key');
     return res.json();
   },
@@ -200,8 +241,9 @@ export const omrApi = {
     return res.json();
   },
 
-  async getAnalytics(): Promise<AnalyticsData> {
-    const res = await fetch(`${API_BASE}/analytics`);
+  async getAnalytics(examId?: number): Promise<AnalyticsData> {
+    const query = examId !== undefined ? `?exam_id=${examId}` : '';
+    const res = await fetch(`${API_BASE}/analytics${query}`);
     if (!res.ok) throw new Error('Failed to load analytics');
     return res.json();
   },
@@ -224,13 +266,13 @@ export const omrApi = {
     service_account_email: string | null;
     mode: string;
   }> {
-    const res = await fetch(`${API_BASE}/sheet/status`);
+    const res = await fetch(`${API_BASE}/sheet/status`, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to load sheet status');
     return res.json();
   },
 
   async syncSheet(): Promise<{ success: boolean; synced: number; source: string }> {
-    const res = await fetch(`${API_BASE}/sheet/sync`, { method: 'POST' });
+    const res = await fetch(`${API_BASE}/sheet/sync`, { method: 'POST', headers: { ...getAuthHeaders() } });
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.detail || 'Sheet sync failed');
@@ -239,13 +281,15 @@ export const omrApi = {
   },
 
   async getSheetStudents(): Promise<{ students: any[]; total: number }> {
-    const res = await fetch(`${API_BASE}/sheet/students`);
+    const res = await fetch(`${API_BASE}/sheet/students`, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to fetch students');
     return res.json();
   },
 
   async searchStudentByRoll(rollNo: string): Promise<{ success: boolean; student: any }> {
-    const res = await fetch(`${API_BASE}/sheet/student/${encodeURIComponent(rollNo.trim())}`);
+    const res = await fetch(`${API_BASE}/sheet/student/${encodeURIComponent(rollNo.trim())}`, {
+      headers: { ...getAuthHeaders() },
+    });
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.detail || 'Student not found');
@@ -258,6 +302,7 @@ export const omrApi = {
     formData.append('file', file);
     const res = await fetch(`${API_BASE}/sheet/upload-credentials`, {
       method: 'POST',
+      headers: { ...getAuthHeaders() },
       body: formData,
     });
     if (!res.ok) {
@@ -284,12 +329,14 @@ export const omrApi = {
     return res.json();
   },
 
-  async scanCameraFrame(blob: Blob, quizName: string = 'GK EXAM 2026'): Promise<any> {
+  async scanCameraFrame(blob: Blob, quizName: string = 'GK EXAM 2026', examId: number = 1): Promise<any> {
     const formData = new FormData();
     formData.append('file', blob, 'capture.jpg');
     formData.append('quiz_name', quizName);
+    formData.append('exam_id', String(examId));
     const res = await fetch(`${API_BASE}/camera/scan-frame`, {
       method: 'POST',
+      headers: { ...getAuthHeaders() },
       body: formData,
     });
     if (!res.ok) {
@@ -354,8 +401,9 @@ export const omrApi = {
     return res.json();
   },
 
-  getCertificateDownloadUrl(rollNo: string): string {
-    return `${API_BASE}/certificate/${encodeURIComponent(rollNo.trim())}`;
+  getCertificateDownloadUrl(rollNo: string, ownerEmail?: string): string {
+    const base = `${API_BASE}/certificate/${encodeURIComponent(rollNo.trim())}`;
+    return ownerEmail ? `${base}?u=${encodeURIComponent(ownerEmail)}` : base;
   },
 
   async refreshCertificateTemplate(): Promise<any> {
@@ -368,7 +416,9 @@ export const omrApi = {
   },
 
   async getCertificateTemplateInfo(): Promise<{ slide_id: string; slide_url: string }> {
-    const res = await fetch(`${API_BASE}/certificate/template-info`);
+    const res = await fetch(`${API_BASE}/certificate/template-info`, {
+      headers: { ...getAuthHeaders() },
+    });
     if (!res.ok) throw new Error('Failed to load slide template info');
     return res.json();
   },
@@ -386,6 +436,19 @@ export const omrApi = {
     return res.json();
   },
 
+  async setManualSheet(sheetUrl: string): Promise<{ success: boolean; sheet_id: string }> {
+    const res = await fetch(`${API_BASE}/sheet/set-manual-sheet`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+      body: JSON.stringify({ sheet_url: sheetUrl }),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Failed to update Google Sheet');
+    }
+    return res.json();
+  },
+
   async setAppsScriptUrl(url: string): Promise<{ success: boolean; apps_script_url: string }> {
     const res = await fetch(`${API_BASE}/sheet/set-apps-script`, {
       method: 'POST',
@@ -399,7 +462,15 @@ export const omrApi = {
     return res.json();
   },
 
-  async login(email: string, password: string): Promise<{ success: boolean; token: string; email: string }> {
+  async login(email: string, password: string): Promise<{
+    success: boolean;
+    token: string;
+    email: string;
+    name: string;
+    role: 'admin' | 'user';
+    sheet_id: string;
+    slide_id: string;
+  }> {
     const res = await fetch(`${API_BASE}/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -412,7 +483,68 @@ export const omrApi = {
     return res.json();
   },
 
-  async verifyToken(): Promise<{ authenticated: boolean; email: string }> {
+  async register(payload: {
+    name: string;
+    email: string;
+    mobile: string;
+    password: string;
+    sheet_url: string;
+    slide_url?: string;
+  }): Promise<{
+    success: boolean;
+    token: string;
+    email: string;
+    name: string;
+    role: 'admin' | 'user';
+    sheet_id: string;
+    slide_id: string;
+  }> {
+    const res = await fetch(`${API_BASE}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Registration failed');
+    }
+    return res.json();
+  },
+
+  async forgotEmail(mobile: string): Promise<{ success: boolean; accounts: { name: string; email: string }[] }> {
+    const res = await fetch(`${API_BASE}/auth/forgot-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mobile }),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'No account found');
+    }
+    return res.json();
+  },
+
+  async forgotPassword(email: string, mobile: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, mobile, new_password: newPassword }),
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Password reset failed');
+    }
+    return res.json();
+  },
+
+  async verifyToken(): Promise<{
+    authenticated: boolean;
+    email: string;
+    name: string;
+    role: 'admin' | 'user';
+    sheet_id: string;
+    slide_id: string;
+  }> {
     const res = await fetch(`${API_BASE}/auth/verify`, {
       headers: { ...getAuthHeaders() },
     });
@@ -420,8 +552,21 @@ export const omrApi = {
     return res.json();
   },
 
-  async getPublicResult(rollNo: string): Promise<{ success: boolean; student: any }> {
-    const res = await fetch(`${API_BASE}/public/result/${encodeURIComponent(rollNo.trim())}`);
+  async getAdminUsers(): Promise<{ success: boolean; users: any[]; total: number }> {
+    const res = await fetch(`${API_BASE}/admin/users`, {
+      headers: { ...getAuthHeaders() },
+    });
+    if (!res.ok) {
+      const err = await res.json();
+      throw new Error(err.detail || 'Failed to load users');
+    }
+    return res.json();
+  },
+
+  async getPublicResult(rollNo: string, ownerEmail?: string): Promise<{ success: boolean; student: any }> {
+    const base = `${API_BASE}/public/result/${encodeURIComponent(rollNo.trim())}`;
+    const url = ownerEmail ? `${base}?u=${encodeURIComponent(ownerEmail)}` : base;
+    const res = await fetch(url);
     if (!res.ok) {
       const err = await res.json();
       throw new Error(err.detail || 'Result not found');

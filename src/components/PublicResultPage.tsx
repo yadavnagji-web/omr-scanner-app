@@ -12,6 +12,8 @@ export const PublicResultPage: React.FC<PublicResultPageProps> = ({ onGoToAdmin 
   const [student, setStudent] = useState<any>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const ownerEmail = new URLSearchParams(window.location.search).get('u') || undefined;
+
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!rollNo.trim()) return;
@@ -19,7 +21,7 @@ export const PublicResultPage: React.FC<PublicResultPageProps> = ({ onGoToAdmin 
     setError(null);
     setStudent(null);
     try {
-      const res = await omrApi.getPublicResult(rollNo.trim());
+      const res = await omrApi.getPublicResult(rollNo.trim(), ownerEmail);
       setStudent(res.student);
     } catch (err: any) {
       setError(err.message || 'Roll No नहीं मिला। कृपया सही रोल नंबर दर्ज करें।');
@@ -159,7 +161,7 @@ export const PublicResultPage: React.FC<PublicResultPageProps> = ({ onGoToAdmin 
               )}
 
               <a
-                href={omrApi.getCertificateDownloadUrl(student.roll_no)}
+                href={omrApi.getCertificateDownloadUrl(student.roll_no, ownerEmail)}
                 className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-black text-sm shadow-lg flex items-center justify-center gap-2 transition"
               >
                 <Download className="w-5 h-5" />

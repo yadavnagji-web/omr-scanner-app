@@ -31,6 +31,7 @@ interface OMRScannerProps {
   setQuizName: (val: string) => void;
   examDate: string;
   onNavigateTab?: (tab: string) => void;
+  activeExamId?: number;
 }
 
 export const OMRScanner: React.FC<OMRScannerProps> = ({
@@ -42,6 +43,7 @@ export const OMRScanner: React.FC<OMRScannerProps> = ({
   quizName,
   examDate,
   onNavigateTab,
+  activeExamId = 1,
 }) => {
   const t = translations[lang];
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -70,11 +72,11 @@ export const OMRScanner: React.FC<OMRScannerProps> = ({
     return () => {
       if (pollingInterval) clearInterval(pollingInterval);
     };
-  }, [pollingInterval]);
+  }, [pollingInterval, activeExamId]);
 
   const checkAnswerKeyStatus = async () => {
     try {
-      const data = await omrApi.getAnswerKey();
+      const data = await omrApi.getAnswerKey(activeExamId);
       const count = Object.keys(data.answer_key || {}).length;
       setKeyCount(count);
       setHasAnswerKey(count > 0);
@@ -152,7 +154,8 @@ export const OMRScanner: React.FC<OMRScannerProps> = ({
         1,
         undefined,
         selectedClass,
-        quizName
+        quizName,
+        activeExamId
       );
       setFirstPageResult(res);
       if (res.success) {
@@ -184,7 +187,7 @@ export const OMRScanner: React.FC<OMRScannerProps> = ({
     setErrorMsg(null);
 
     try {
-      await omrApi.startBulkProcess(currentBatch.id, selectedClass, quizName);
+      await omrApi.startBulkProcess(currentBatch.id, selectedClass, quizName, activeExamId);
       
       const interval = setInterval(async () => {
         try {

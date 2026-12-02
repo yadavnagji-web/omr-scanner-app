@@ -14,9 +14,41 @@ import {
   Camera, 
   Edit3,
   Award,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Copy,
+  Check
 } from 'lucide-react';
 import type { Language } from '../utils/translations';
+
+const APPS_SCRIPT_CODE = `function doPost(e) {
+  var data = JSON.parse(e.postData.contents);
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  var values = sheet.getDataRange().getValues();
+  var rollMap = {};
+  for (var i = 0; i < values.length; i++) {
+    var r = String(values[i][1]).trim();
+    if (r) rollMap[r] = i + 1;
+  }
+  var updated = 0;
+  (data.rows || []).forEach(function(item) {
+    var rowIdx = rollMap[String(item.roll_no).trim()] || item.row_index;
+    if (rowIdx && rowIdx >= 1) {
+      // ONLY updates Result columns N to T (14 to 20); existing data A to M is untouched!
+      sheet.getRange(rowIdx, 14, 1, 7).setValues([[
+        item.total_marks || 300,
+        item.marks !== undefined ? item.marks : "",
+        item.correct !== undefined ? item.correct : "",
+        item.wrong !== undefined ? item.wrong : "",
+        item.percentage !== undefined ? item.percentage : "",
+        item.rank !== undefined ? item.rank : "",
+        item.scan_status || "SCANNED"
+      ]]);
+      updated++;
+    }
+  });
+  return ContentService.createTextOutput(JSON.stringify({ ok: true, updated: updated }))
+    .setMimeType(ContentService.MimeType.JSON);
+}`;
 
 interface UserManualProps {
   lang: Language;
@@ -24,6 +56,13 @@ interface UserManualProps {
 
 export const UserManual: React.FC<UserManualProps> = ({ lang }) => {
   const [activeSection, setActiveSection] = useState<'start' | 'google_sheet' | 'class_quiz' | 'answer_key' | 'scanner' | 'review' | 'export' | 'mobile' | 'contact'>('google_sheet');
+  const [copiedScript, setCopiedScript] = useState(false);
+
+  const handleCopyScript = () => {
+    navigator.clipboard.writeText(APPS_SCRIPT_CODE);
+    setCopiedScript(true);
+    setTimeout(() => setCopiedScript(false), 2500);
+  };
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
@@ -295,13 +334,31 @@ export const UserManual: React.FC<UserManualProps> = ({ lang }) => {
                 <p>आपकी Google Sheet के पहले से मौजूद कॉलम <b>A से M</b> (Timestamp, Roll No, Level, Name, Father Name, Village, Mobile आदि) को सिस्टम <b>कभी भी बदलता या डिलीट नहीं करता</b>। स्कैन किए गए अंक और रैंक केवल आगे के कॉलम <b>N से T</b> (Total Marks, Marks, Correct, Wrong, Percentage, Rank, Status) में लिखे जाते हैं।</p>
               </div>
 
-              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
                 <h3 className="font-bold text-amber-300 text-sm">2. Google Sheet में अंक भेजने के लिए क्या सेटअप करें? (सिर्फ 1 बार)</h3>
                 <ol className="list-decimal pl-5 space-y-1.5">
-                  <li><b>Rank &amp; Cert</b> टैब खोलें और ऊपर <b>"Google Sheet में डेटा भेजने के लिए Setup करें"</b> पर क्लिक करें।</li>
-                  <li><b>तरीका 1 (सबसे आसान):</b> वहां से <b>Apps Script Code</b> कॉपी करें ➔ अपनी Google Sheet में <b>Extensions &gt; Apps Script</b> खोलकर कोड पेस्ट करें ➔ <b>Deploy &gt; Web App</b> (Access: <b>Anyone</b>) पर क्लिक करें और मिला हुआ URL वापस पोर्टल में Save कर दें।</li>
-                  <li><b>तरीका 2:</b> Google Cloud Service Account की <code>credentials.json</code> फाइल अपलोड करें और Sheet को उस ईमेल पर Editor शेयर करें।</li>
+                  <li>नीचे दिया गया <b>Apps Script Code</b> कॉपी करें।</li>
+                  <li>अपनी Google Sheet में <b>Extensions &gt; Apps Script</b> खोलें, पुराना कोड हटाकर यह कोड पेस्ट करें और Save करें।</li>
+                  <li><b>Deploy &gt; New deployment &gt; Web app</b> चुनें (Execute as: <b>Me</b>, Who has access: <b>Anyone</b>) और Deploy करके मिला हुआ <b>Web App URL</b> कॉपी करें।</li>
+                  <li><b>Rank &amp; Cert</b> टैब में जाकर वह URL पेस्ट करके Save कर दें।</li>
                 </ol>
+
+                <div className="bg-slate-900 border border-slate-700 rounded-xl overflow-hidden">
+                  <div className="flex items-center justify-between px-3 py-2 bg-slate-800/80 border-b border-slate-700">
+                    <span className="text-[11px] font-bold text-emerald-300">Google Apps Script Code (Code.gs)</span>
+                    <button
+                      type="button"
+                      onClick={handleCopyScript}
+                      className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center gap-1.5 transition"
+                    >
+                      {copiedScript ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedScript ? 'Copied!' : 'Copy Apps Script Code'}
+                    </button>
+                  </div>
+                  <pre className="p-3 text-[11px] font-mono text-sky-200 overflow-x-auto max-h-60 leading-relaxed select-all">
+                    {APPS_SCRIPT_CODE}
+                  </pre>
+                </div>
               </div>
 
               <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2">

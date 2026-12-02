@@ -44,6 +44,16 @@ export function App() {
   const [results, setResults] = useState<ScanResult[]>([]);
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [currentUser, setCurrentUser] = useState<{ email: string; role: 'admin' | 'user'; name?: string } | null>(() => {
+    const email = localStorage.getItem('omr_admin_email');
+    const role = (localStorage.getItem('omr_user_role') as 'admin' | 'user') || 'user';
+    const name = localStorage.getItem('omr_user_name') || '';
+    return email ? { email, role, name } : null;
+  });
+  const [classes, setClasses] = useState<any[]>([]);
+  const [activeExamId, setActiveExamId] = useState<number>(1);
+  const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
 
   // Welcome / Developer Attribution Modal
   const [showWelcomeModal, setShowWelcomeModal] = useState<boolean>(() => {
@@ -59,11 +69,26 @@ export function App() {
     imageUrl: string;
   } | null>(null);
 
+  const loadClasses = useCallback(async () => {
+    try {
+      const res = await omrApi.getClasses();
+      const list = res.classes || [];
+      setClasses(list);
+      if (list.length > 0 && !list.some((c: any) => c.id === activeExamId)) {
+        setActiveExamId(list[0].id);
+        setSelectedClass(list[0].title);
+        setQuizName(list[0].title);
+      }
+    } catch {
+      // ignore
+    }
+  }, [activeExamId]);
+
   const refreshData = useCallback(async () => {
     try {
       const [resList, analyticsData] = await Promise.all([
-        omrApi.getResults(),
-        omrApi.getAnalytics()
+        omrApi.getResults({ exam_id: activeExamId }),
+        omrApi.getAnalytics(activeExamId)
       ]);
       setResults(resList);
       setAnalytics(analyticsData);
@@ -72,7 +97,26 @@ export function App() {
     } finally {
       setLoading(false);
     }
+  }, [activeExamId]);
+
+  useEffect(() => {
+    const handler = (e: any) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    };
+    window.addEventListener('beforeinstallprompt', handler);
+    return () => window.removeEventListener('beforeinstallprompt', handler);
   }, []);
+
+  const handleInstallApp = async () => {
+    if (deferredPrompt) {
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      setDeferredPrompt(null);
+    } else {
+      setShowInstallHelp(true);
+    }
+  };
 
   useEffect(() => {
     if (isPublicMode) {
@@ -87,8 +131,12 @@ export function App() {
     }
     omrApi
       .verifyToken()
-      .then(() => {
+      .then((u) => {
+        setCurrentUser({ email: u.email, role: u.role, name: u.name });
+        localStorage.setItem('omr_user_role', u.role);
+        localStorage.setItem('omr_user_name', u.name || '');
         setIsAuthenticated(true);
+        loadClasses();
         refreshData();
       })
       .catch(() => {
@@ -96,11 +144,20 @@ export function App() {
         setIsAuthenticated(false);
       })
       .finally(() => setAuthChecked(true));
-  }, [isPublicMode, refreshData]);
+  }, [isPublicMode, loadClasses, refreshData]);
+
+  useEffect(() => {
+    if (isAuthenticated && !isPublicMode) {
+      refreshData();
+    }
+  }, [activeExamId, isAuthenticated, isPublicMode, refreshData]);
 
   const handleLogout = () => {
     localStorage.removeItem('omr_admin_token');
     localStorage.removeItem('omr_admin_email');
+    localStorage.removeItem('omr_user_role');
+    localStorage.removeItem('omr_user_name');
+    setCurrentUser(null);
     setIsAuthenticated(false);
   };
 
@@ -149,9 +206,11 @@ export function App() {
   if (!isAuthenticated) {
     return (
       <LoginScreen
-        onLoginSuccess={() => {
+        onLoginSuccess={(u) => {
+          setCurrentUser(u);
           setIsAuthenticated(true);
           setActiveTab('dashboard');
+          loadClasses();
           refreshData();
         }}
         onOpenPublicResult={() => {
@@ -160,6 +219,20 @@ export function App() {
           window.history.pushState({}, '', url.toString());
           setIsPublicMode(true);
         }}
+      />
+    );
+  }
+
+  const activeClassObj = classes.find((c) => c.id === activeExamId);
+
+  if (activeTab === 'camera') {
+    return (
+      <MobileCameraScanner
+        quizName={quizName}
+        activeExamId={activeExamId}
+        onScanSaved={refreshData}
+        onNavigateTab={setActiveTab}
+        onBack={() => setActiveTab('dashboard')}
       />
     );
   }
@@ -175,6 +248,7 @@ export function App() {
         pendingReviewCount={pendingReviewCount}
         onOpenWelcome={() => setShowWelcomeModal(true)}
         onLogout={handleLogout}
+        onInstallApp={handleInstallApp}
       />
 
       {/* Main Workspace Area */}
@@ -192,19 +266,22 @@ export function App() {
             setQuizName={setQuizName}
             examDate={examDate}
             setExamDate={setExamDate}
-          />
-        )}
-
-        {activeTab === 'camera' && (
-          <MobileCameraScanner
-            quizName={quizName}
-            onScanSaved={refreshData}
-            onNavigateTab={setActiveTab}
+            classes={classes}
+            activeExamId={activeExamId}
+            onSelectExamClass={(cls) => {
+              setActiveExamId(cls.id);
+              setSelectedClass(cls.title);
+              setQuizName(cls.title);
+            }}
+            onRefreshClasses={loadClasses}
           />
         )}
 
         {activeTab === 'portal' && (
-          <RankingAndSearchPortal />
+          <RankingAndSearchPortal
+            userRole={currentUser?.role || 'user'}
+            userEmail={currentUser?.email || ''}
+          />
         )}
 
         {activeTab === 'scanner' && (
@@ -224,6 +301,7 @@ export function App() {
             setQuizName={setQuizName}
             examDate={examDate}
             onNavigateTab={setActiveTab}
+            activeExamId={activeExamId}
           />
         )}
 
@@ -244,6 +322,8 @@ export function App() {
             onKeySaved={refreshData}
             lang={lang}
             onNavigateTab={setActiveTab}
+            activeExamId={activeExamId}
+            activeClassName={activeClassObj?.title || selectedClass || 'Default'}
           />
         )}
 
@@ -362,6 +442,25 @@ export function App() {
           </div>
         </div>
       </footer>
+
+      {/* PWA Install Fallback Modal */}
+      {showInstallHelp && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-3 text-center">
+            <h3 className="text-base font-black text-slate-900">Install OMR Scanner App</h3>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Android Chrome में ऊपर <b>⋮ (3 dots) ➔ Add to Home screen / Install App</b> दबाएं।<br />
+              iPhone Safari में नीचे <b>Share ➔ Add to Home Screen</b> दबाएं।
+            </p>
+            <button
+              onClick={() => setShowInstallHelp(false)}
+              className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-black"
+            >
+              ठीक है (Close)
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Sticky Bottom Navigation Bar */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-50 bg-[#0d2a4a] border-t border-blue-400/30 text-white grid grid-cols-5 shadow-2xl">

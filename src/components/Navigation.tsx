@@ -10,7 +10,8 @@ import {
   HelpCircle,
   Camera,
   Trophy,
-  LogOut
+  LogOut,
+  Download
 } from 'lucide-react';
 import { translations, type Language } from '../utils/translations';
 
@@ -22,6 +23,8 @@ interface NavigationProps {
   pendingReviewCount: number;
   onOpenWelcome: () => void;
   onLogout?: () => void;
+  onInstallApp?: () => void;
+  showInstallBtn?: boolean;
 }
 
 export const Navigation: React.FC<NavigationProps> = ({
@@ -32,6 +35,8 @@ export const Navigation: React.FC<NavigationProps> = ({
   pendingReviewCount,
   onOpenWelcome,
   onLogout,
+  onInstallApp,
+  showInstallBtn = true,
 }) => {
   const t = translations[lang];
 
@@ -102,15 +107,26 @@ export const Navigation: React.FC<NavigationProps> = ({
             })}
           </nav>
 
-          {/* Right Tools: About Developer + Language Switcher */}
-          <div className="flex items-center space-x-2 py-1 flex-shrink-0">
+          {/* Right Tools: Install App + About Developer + Language Switcher + Logout */}
+          <div className="flex items-center space-x-1.5 sm:space-x-2 py-1 flex-shrink-0">
+            {showInstallBtn && onInstallApp && (
+              <button
+                onClick={onInstallApp}
+                className="flex items-center space-x-1 px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shadow-md transition"
+                title="Install OMR App"
+              >
+                <Download className="w-4 h-4" />
+                <span className="hidden sm:inline">Install App</span>
+              </button>
+            )}
+
             <button
               onClick={onOpenWelcome}
-              className="flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-amber-200 transition"
+              className="flex items-center space-x-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-amber-200 transition"
               title="About Designer & Help"
             >
               <HelpCircle className="w-4 h-4 text-amber-300" />
-              <span className="hidden sm:inline">About & Help</span>
+              <span className="hidden sm:inline">About &amp; Help</span>
             </button>
 
             <button
@@ -135,30 +151,32 @@ export const Navigation: React.FC<NavigationProps> = ({
           </div>
         </div>
 
-        {/* Mobile menu row */}
-        <div className="lg:hidden flex overflow-x-auto py-2 space-x-1 border-t border-blue-400/20 text-xs scrollbar-none">
-          {primaryNavItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`flex items-center space-x-1 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs font-semibold ${
-                  isActive ? 'bg-sky-400 text-slate-950 font-bold' : 'text-sky-100 hover:bg-white/10'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
-                {item.badge ? (
-                  <span className="px-1.5 text-[10px] rounded-full bg-amber-400 text-slate-950 font-bold">
-                    {item.badge}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
-        </div>
+        {/* Mobile menu row: ONLY visible when Dashboard tab is active on mobile */}
+        {activeTab === 'dashboard' && (
+          <div className="lg:hidden flex overflow-x-auto py-2 space-x-1 border-t border-blue-400/20 text-xs scrollbar-none">
+            {primaryNavItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setActiveTab(item.id)}
+                  className={`flex items-center space-x-1 px-3 py-1.5 rounded-lg whitespace-nowrap text-xs font-semibold ${
+                    isActive ? 'bg-sky-400 text-slate-950 font-bold' : 'text-sky-100 hover:bg-white/10'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{item.label}</span>
+                  {item.badge ? (
+                    <span className="px-1.5 text-[10px] rounded-full bg-amber-400 text-slate-950 font-bold">
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
     </header>
   );

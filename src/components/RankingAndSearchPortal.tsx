@@ -16,7 +16,8 @@ import {
   Presentation,
   Pencil,
   Trash2,
-  X
+  X,
+  Users
 } from 'lucide-react';
 import { omrApi, formatMarks } from '../services/omrApi';
 
@@ -50,7 +51,16 @@ const APPS_SCRIPT_CODE = `function doPost(e) {
     .setMimeType(ContentService.MimeType.JSON);
 }`;
 
-export const RankingAndSearchPortal: React.FC = () => {
+interface RankingAndSearchPortalProps {
+  userRole?: 'admin' | 'user';
+  userEmail?: string;
+}
+
+export const RankingAndSearchPortal: React.FC<RankingAndSearchPortalProps> = ({
+  userRole = 'user',
+  userEmail = '',
+}) => {
+  const isAdmin = userRole === 'admin';
   const [sheetStatus, setSheetStatus] = useState<any>(null);
   const [students, setStudents] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,21 +78,30 @@ export const RankingAndSearchPortal: React.FC = () => {
   const [searchedStudent, setSearchedStudent] = useState<any>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  // Sheet Write Setup (Apps Script URL + Credentials)
+  // Sheet Write Setup (Apps Script URL + Admin-only Manual Sheet & Credentials)
   const [showCredBox, setShowCredBox] = useState(false);
   const [appsScriptInput, setAppsScriptInput] = useState('');
   const [savingScript, setSavingScript] = useState(false);
   const [uploadingCreds, setUploadingCreds] = useState(false);
+  const [manualSheetUrl, setManualSheetUrl] = useState('');
+  const [savingManualSheet, setSavingManualSheet] = useState(false);
 
-  // Dynamic Slide Template Link
+  // Dynamic Slide Template Link (Admin only)
   const [slideUrl, setSlideUrl] = useState('');
   const [savingSlide, setSavingSlide] = useState(false);
+
+  // Admin: Registered Users
+  const [adminUsers, setAdminUsers] = useState<any[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
 
   // Edit Topper / Student Modal
   const [editingStudent, setEditingStudent] = useState<any>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const publicResultUrl = `${window.location.origin}/?page=result`;
+  const publicResultUrl =
+    isAdmin || !userEmail
+      ? `${window.location.origin}/?page=result`
+      : `${window.location.origin}/?page=result&u=${encodeURIComponent(userEmail)}`;
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -96,6 +115,9 @@ export const RankingAndSearchPortal: React.FC = () => {
       if (st?.apps_script_url) setAppsScriptInput(st.apps_script_url);
       if (slideInfo?.slide_url) setSlideUrl(slideInfo.slide_url);
       setStudents(stuRes.students || []);
+      if (isAdmin) {
+        omrApi.getAdminUsers().then((r) => setAdminUsers(r.users || [])).catch(() => {});
+      }
 
       const grouped: Record<string, any[]> = {};
       for (const s of stuRes.students || []) {
@@ -362,17 +384,58 @@ export const RankingAndSearchPortal: React.FC = () => {
               </form>
             </div>
 
-            <div className="bg-white rounded-xl p-3 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <div className="font-bold text-slate-900">तरीका 2 (Service Account `credentials.json`):</div>
-                <div className="text-slate-600">Google Cloud Service Account की JSON कुंजी अपलोड करें।</div>
+            {isAdmin && (
+              <div className="bg-white rounded-xl p-3 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-slate-900">तरीका 2 (Admin Only — Service Account `credentials.json`):</div>
+                  <div className="text-slate-600">Google Cloud Service Account की JSON कुंजी अपलोड करें।</div>
+                </div>
+                <label className="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded-xl font-bold cursor-pointer hover:bg-amber-700">
+                  {uploadingCreds ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  Upload credentials.json
+                  <input type="file" accept=".json" className="hidden" onChange={handleCredUpload} />
+                </label>
               </div>
-              <label className="inline-flex items-center gap-2 px-4 py-2 bg-amber-600 text-white rounded-xl font-bold cursor-pointer hover:bg-amber-700">
-                {uploadingCreds ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-                Upload credentials.json
-                <input type="file" accept=".json" className="hidden" onChange={handleCredUpload} />
-              </label>
-            </div>
+            )}
+
+            {isAdmin && (
+              <div className="bg-white rounded-xl p-3 border border-amber-200 space-y-2">
+                <div className="font-bold text-slate-900">Admin Manual Google Sheet Save / Change:</div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!manualSheetUrl.trim()) return;
+                    setSavingManualSheet(true);
+                    try {
+                      const res = await omrApi.setManualSheet(manualSheetUrl.trim());
+                      setStatusMessage(`✅ Admin Google Sheet अपडेट हो गई (ID: ${res.sheet_id})`);
+                      setManualSheetUrl('');
+                      loadAll();
+                    } catch (err: any) {
+                      alert(err.message || 'Sheet update failed');
+                    } finally {
+                      setSavingManualSheet(false);
+                    }
+                  }}
+                  className="flex flex-col sm:flex-row gap-2"
+                >
+                  <input
+                    type="text"
+                    value={manualSheetUrl}
+                    onChange={(e) => setManualSheetUrl(e.target.value)}
+                    placeholder="https://docs.google.com/spreadsheets/d/..."
+                    className="flex-1 px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingManualSheet}
+                    className="px-4 py-2 bg-blue-600 text-white rounded-lg font-bold text-xs"
+                  >
+                    {savingManualSheet ? 'Saving...' : 'Save Sheet'}
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -405,32 +468,47 @@ export const RankingAndSearchPortal: React.FC = () => {
           </div>
         </div>
 
-        {/* Dynamic Google Slide Template Link */}
-        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-2.5">
-          <div className="font-black text-slate-900 text-sm flex items-center gap-2">
-            <Presentation className="w-4 h-4 text-amber-600" />
-            Google Slide सर्टिफिकेट टेम्पलेट लिंक बदलें
+        {/* Dynamic Google Slide Template Link (Admin Manual Override vs User Info) */}
+        {isAdmin ? (
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-2.5">
+            <div className="font-black text-slate-900 text-sm flex items-center gap-2">
+              <Presentation className="w-4 h-4 text-amber-600" />
+              Admin: Google Slide सर्टिफिकेट टेम्पलेट लिंक बदलें
+            </div>
+            <p className="text-xs text-slate-500">
+              केवल एडमिन के लिए मैनुअल Google Slide टेम्पलेट सेव/अपडेट सिस्टम।
+            </p>
+            <form onSubmit={handleSaveSlideTemplate} className="flex gap-2">
+              <input
+                type="text"
+                value={slideUrl}
+                onChange={(e) => setSlideUrl(e.target.value)}
+                placeholder="https://docs.google.com/presentation/d/.../edit"
+                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
+              />
+              <button
+                type="submit"
+                disabled={savingSlide}
+                className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1"
+              >
+                {savingSlide ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Update'}
+              </button>
+            </form>
           </div>
-          <p className="text-xs text-slate-500">
-            यदि आप भविष्य में नया Certificate टेम्पलेट बनाएं, तो यहाँ उसका Google Slide लिंक डालकर Update करें।
-          </p>
-          <form onSubmit={handleSaveSlideTemplate} className="flex gap-2">
-            <input
-              type="text"
-              value={slideUrl}
-              onChange={(e) => setSlideUrl(e.target.value)}
-              placeholder="https://docs.google.com/presentation/d/.../edit"
-              className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
-            />
-            <button
-              type="submit"
-              disabled={savingSlide}
-              className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs flex items-center gap-1"
-            >
-              {savingSlide ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Update'}
-            </button>
-          </form>
-        </div>
+        ) : (
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-2">
+            <div className="font-black text-slate-900 text-sm flex items-center gap-2">
+              <Presentation className="w-4 h-4 text-amber-600" />
+              आपका रजिस्टर्ड Google Sheet व Slide
+            </div>
+            <p className="text-xs text-slate-500">
+              आपके अकाउंट ({userEmail}) के साथ रजिस्टर्ड Google Sheet और Google Slide टेम्पलेट सक्रिय है।
+            </p>
+            <div className="text-xs font-mono bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-slate-700 truncate">
+              Sheet ID: {sheetStatus?.sheet_id || '-'}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Search by Roll No & Download Certificate */}
@@ -479,7 +557,7 @@ export const RankingAndSearchPortal: React.FC = () => {
                 </p>
               </div>
               <a
-                href={omrApi.getCertificateDownloadUrl(searchedStudent.roll_no)}
+                href={omrApi.getCertificateDownloadUrl(searchedStudent.roll_no, userEmail || undefined)}
                 className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm shadow-lg flex items-center justify-center gap-2 transition"
               >
                 <Download className="w-4 h-4" />
@@ -678,6 +756,72 @@ export const RankingAndSearchPortal: React.FC = () => {
           </table>
         </div>
       </div>
+
+      {/* Admin Only: Registered Users Directory */}
+      {isAdmin && (
+        <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-black text-slate-900 flex items-center gap-2">
+              <Users className="w-5 h-5 text-indigo-600" />
+              Admin: Registered User Accounts ({adminUsers.length})
+            </h3>
+            <button
+              type="button"
+              onClick={async () => {
+                setLoadingUsers(true);
+                try {
+                  const res = await omrApi.getAdminUsers();
+                  setAdminUsers(res.users || []);
+                } catch {
+                  // ignore
+                } finally {
+                  setLoadingUsers(false);
+                }
+              }}
+              className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-black flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
+              Load / Refresh Users
+            </button>
+          </div>
+          {adminUsers.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-600 font-black border-b border-slate-200">
+                    <th className="p-2.5">Name</th>
+                    <th className="p-2.5">Email</th>
+                    <th className="p-2.5">Mobile</th>
+                    <th className="p-2.5">Role</th>
+                    <th className="p-2.5">Google Sheet ID</th>
+                    <th className="p-2.5">Slide ID</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {adminUsers.map((u, i) => (
+                    <tr key={i} className="hover:bg-slate-50">
+                      <td className="p-2.5 font-bold text-slate-900">{u.name}</td>
+                      <td className="p-2.5 font-mono text-blue-700">{u.email}</td>
+                      <td className="p-2.5 font-semibold text-slate-700">{u.mobile || '-'}</td>
+                      <td className="p-2.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${u.role === 'admin' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                          {u.role}
+                        </span>
+                      </td>
+                      <td className="p-2.5 font-mono text-[11px] text-slate-500 max-w-[160px] truncate">{u.sheet_id || '-'}</td>
+                      <td className="p-2.5 font-mono text-[11px] text-slate-500 max-w-[160px] truncate">{u.slide_id || '-'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">
+              सभी रजिस्टर्ड अकाउंट्स देखने के लिए ऊपर <b>Load / Refresh Users</b> बटन पर क्लिक करें।
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Edit Topper / Student Modal */}
       {editingStudent && (
