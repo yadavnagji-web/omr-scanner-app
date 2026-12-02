@@ -238,7 +238,7 @@ function projectPoint(H: number[], nx: number, ny: number): Point2D {
   };
 }
 
-function sampleBubbleFillScore(
+function sampleBubbleInnerMean(
   gray: Uint8Array,
   w: number,
   h: number,
@@ -248,12 +248,8 @@ function sampleBubbleFillScore(
 ): number {
   let innerSum = 0;
   let innerCnt = 0;
-  let outerSum = 0;
-  let outerCnt = 0;
   const rInner2 = radius * radius;
-  const rOuterMin2 = Math.pow(radius * 1.45, 2);
-  const rOuterMax2 = Math.pow(radius * 2.2, 2);
-  const box = Math.ceil(radius * 2.2);
+  const box = Math.ceil(radius);
 
   const x0 = Math.max(0, Math.floor(cx - box));
   const x1 = Math.min(w - 1, Math.ceil(cx + box));
@@ -265,19 +261,60 @@ function sampleBubbleFillScore(
     const row = y * w;
     for (let x = x0; x <= x1; x++) {
       const dx = x - cx;
-      const d2 = dx * dx + dy * dy;
-      const v = gray[row + x];
-      if (d2 <= rInner2) {
-        innerSum += v;
+      if (dx * dx + dy * dy <= rInner2) {
+        innerSum += gray[row + x];
         innerCnt++;
-      } else if (d2 >= rOuterMin2 && d2 <= rOuterMax2) {
-        outerSum += v;
+      }
+    }
+  }
+  return innerCnt > 0 ? innerSum / innerCnt : 255;
+}
+
+function sampleBubbleFillScore(
+  gray: Uint8Array,
+  w: number,
+  h: number,
+  cx: number,
+  cy: number,
+  radius: number
+): { contrast: number; innerMean: number } {
+  // Check small +/-2px micro-offsets to tolerate slight perspective/corner jitter
+  let bestInner = 255;
+  const step = Math.max(1, Math.round(radius * 0.22));
+  for (const dy of [-step, 0, step]) {
+    for (const dx of [-step, 0, step]) {
+      const m = sampleBubbleInnerMean(gray, w, h, cx + dx, cy + dy, radius * 0.85);
+      if (m < bestInner) bestInner = m;
+    }
+  }
+
+  let outerSum = 0;
+  let outerCnt = 0;
+  const rOuterMin2 = Math.pow(radius * 1.4, 2);
+  const rOuterMax2 = Math.pow(radius * 2.3, 2);
+  const box = Math.ceil(radius * 2.3);
+  const x0 = Math.max(0, Math.floor(cx - box));
+  const x1 = Math.min(w - 1, Math.ceil(cx + box));
+  const y0 = Math.max(0, Math.floor(cy - box));
+  const y1 = Math.min(h - 1, Math.ceil(cy + box));
+
+  for (let y = y0; y <= y1; y++) {
+    const dy = y - cy;
+    const row = y * w;
+    for (let x = x0; x <= x1; x++) {
+      const dx = x - cx;
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= rOuterMin2 && d2 <= rOuterMax2) {
+        outerSum += gray[row + x];
         outerCnt++;
       }
     }
   }
-  if (innerCnt === 0 || outerCnt === 0) return 0;
-  return Math.max(0, outerSum / outerCnt - innerSum / innerCnt);
+  const outerMean = outerCnt > 0 ? outerSum / outerCnt : 255;
+  return {
+    contrast: Math.max(0, outerMean - bestInner),
+    innerMean: bestInner,
+  };
 }
 
 export function evaluateOmrOnDevice(
@@ -311,13 +348,13 @@ export function evaluateOmrOnDevice(
       let bestScore = 0;
       for (const [digit, coords] of Object.entries(col as Record<string, [number, number]>)) {
         const pt = projectPoint(H, coords[0], coords[1]);
-        const sc = sampleBubbleFillScore(gray, w, h, pt.x, pt.y, bubbleRadius);
-        if (sc > bestScore) {
-          bestScore = sc;
+        const { contrast } = sampleBubbleFillScore(gray, w, h, pt.x, pt.y, bubbleRadius);
+        if (contrast > bestScore) {
+          bestScore = contrast;
           bestDigit = digit;
         }
       }
-      if (bestScore >= 20 && bestDigit) {
+      if (bestScore >= 16 && bestDigit) {
         studentId += bestDigit;
       }
     }
@@ -338,22 +375,33 @@ export function evaluateOmrOnDevice(
     const opts = qCoords[qStr];
     if (!opts) continue;
 
-    const scores: { opt: string; score: number; pt: Point2D }[] = [];
+    const scores: { opt: string; score: number; innerMean: number; pt: Point2D }[] = [];
     for (const [opt, coords] of Object.entries(opts as Record<string, [number, number]>)) {
       const pt = projectPoint(H, coords[0], coords[1]);
-      const sc = sampleBubbleFillScore(gray, w, h, pt.x, pt.y, bubbleRadius);
-      scores.push({ opt, score: sc, pt });
+      const { contrast, innerMean } = sampleBubbleFillScore(gray, w, h, pt.x, pt.y, bubbleRadius);
+      scores.push({ opt, score: contrast, innerMean, pt });
     }
+    // Sort by darkest innerMean / highest local contrast
     scores.sort((a, b) => b.score - a.score);
 
     const top = scores[0];
     const second = scores[1];
+    // Row baseline: average innerMean of the lightest 2 options (empty bubbles in this row)
+    const byLightest = [...scores].sort((a, b) => b.innerMean - a.innerMean);
+    const rowEmptyMean = byLightest.length >= 2 ? (byLightest[0].innerMean + byLightest[1].innerMean) / 2 : 255;
+    const topRelDrop = top ? rowEmptyMean - top.innerMean : 0;
+    const secondRelDrop = second ? rowEmptyMean - second.innerMean : 0;
+
     let detected = 'BLANK';
 
-    if (!top || top.score < 18) {
+    if (!top || (top.score < 12 && topRelDrop < 12)) {
       detected = 'BLANK';
       blank++;
-    } else if (second && second.score >= 20 && second.score > top.score * 0.72) {
+    } else if (
+      second &&
+      (second.score >= 16 || secondRelDrop >= 16) &&
+      Math.max(second.score, secondRelDrop) > Math.max(top.score, topRelDrop) * 0.72
+    ) {
       detected = 'MULTIPLE';
       multiple++;
     } else {

@@ -39,9 +39,9 @@ def analyze_bubble(
         
     mean_val = float(cv2.mean(roi, mask=mask)[0])
     
-    # Adaptive threshold per bubble region to handle uneven illumination / shadows
+    # Adaptive threshold per bubble region to handle uneven illumination / shadows / backlit monitors
     bg_intensity = float(np.percentile(roi, 85))
-    thresh_val = max(90.0, min(180.0, bg_intensity - 35.0))
+    thresh_val = max(75.0, min(205.0, bg_intensity - 28.0))
     
     _, binary = cv2.threshold(roi, int(thresh_val), 255, cv2.THRESH_BINARY_INV)
     dark_pixels = cv2.countNonZero(cv2.bitwise_and(binary, binary, mask=mask))
@@ -115,9 +115,9 @@ def evaluate_question(
             "details": option_metrics
         }
         
-    # Moderately clear fill (pencil or slight smudge in other bubbles)
-    if s1 >= filled_thresh and (s1 - s2) >= 0.18:
-        conf = min(90.0, 70.0 + ((s1 - s2) * 25.0))
+    # Moderately clear fill (pencil, light pen, or monitor photo with clear relative gap)
+    if (s1 >= filled_thresh and (s1 - s2) >= 0.18) or (s1 >= 0.22 and (s1 - s2) >= 0.12):
+        conf = min(90.0, 72.0 + ((s1 - s2) * 25.0))
         return {
             "answer": best_opt,
             "confidence": round(conf, 1),
