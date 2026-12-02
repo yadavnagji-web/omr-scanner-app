@@ -22,19 +22,21 @@ import type { Language } from '../utils/translations';
 
 const APPS_SCRIPT_CODE = `function doPost(e) {
   var data = JSON.parse(e.postData.contents);
-  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
-  var values = sheet.getDataRange().getValues();
+  var sheets = SpreadsheetApp.getActiveSpreadsheet().getSheets();
   var rollMap = {};
-  for (var i = 0; i < values.length; i++) {
-    var r = String(values[i][1]).trim();
-    if (r) rollMap[r] = i + 1;
-  }
+  sheets.forEach(function(sheet) {
+    var values = sheet.getDataRange().getValues();
+    for (var i = 0; i < values.length; i++) {
+      var r = String(values[i][1] || "").trim();
+      if (r && !rollMap[r]) rollMap[r] = { sheet: sheet, row: i + 1 };
+    }
+  });
   var updated = 0;
   (data.rows || []).forEach(function(item) {
-    var rowIdx = rollMap[String(item.roll_no).trim()] || item.row_index;
-    if (rowIdx && rowIdx >= 1) {
+    var target = rollMap[String(item.roll_no).trim()];
+    if (target) {
       // ONLY updates Result columns N to T (14 to 20); existing data A to M is untouched!
-      sheet.getRange(rowIdx, 14, 1, 7).setValues([[
+      target.sheet.getRange(target.row, 14, 1, 7).setValues([[
         item.total_marks || 300,
         item.marks !== undefined ? item.marks : "",
         item.correct !== undefined ? item.correct : "",

@@ -1,5 +1,6 @@
 import os
 import io
+import re
 import csv
 import json
 import urllib.request
@@ -199,22 +200,56 @@ def _parse_int(val: Any) -> Optional[int]:
 
 
 def fetch_sheet_rows(sheet_id: str = DEFAULT_SHEET_ID) -> Tuple[List[List[str]], str]:
-    """Fetches raw rows from Google Sheet via gspread or public CSV fallback."""
+    """Fetches raw rows from ALL tabs of a Google Sheet via gspread or public CSV fallback."""
     client = _get_gspread_client()
     if client:
         try:
             sh = client.open_by_key(sheet_id)
-            ws = sh.get_worksheet(0)
-            return ws.get_all_values(), "gspread"
+            all_rows: List[List[str]] = []
+            for ws in sh.worksheets():
+                ws_rows = ws.get_all_values()
+                if not ws_rows:
+                    continue
+                # Skip config/settings tabs (e.g. KEY, VALUE, UPDATED_AT)
+                if len(ws_rows[0]) < 4 and str(ws_rows[0][0]).strip().upper() == "KEY":
+                    continue
+                all_rows.extend(ws_rows)
+            return all_rows, "gspread_all_tabs"
         except Exception as e:
             print(f"[GoogleSheets] gspread read failed, falling back to CSV: {e}")
 
-    csv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid=0"
-    req = urllib.request.Request(csv_url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        raw = resp.read().decode("utf-8-sig")
-    rows = list(csv.reader(io.StringIO(raw)))
-    return rows, "public_csv"
+    # Discover all tab GIDs from htmlview so multi-level tabs (Level 1, Level 2, Level 3...) are all synced
+    gids: List[str] = ["0"]
+    try:
+        hv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/htmlview"
+        hv_req = urllib.request.Request(hv_url, headers={"User-Agent": "Mozilla/5.0"})
+        hv_html = urllib.request.urlopen(hv_req, timeout=15).read().decode("utf-8", errors="ignore")
+        for g in re.findall(r"gid=(\d+)", hv_html):
+            if g not in gids:
+                gids.append(g)
+    except Exception:
+        pass
+
+    all_rows: List[List[str]] = []
+    for gid in gids:
+        try:
+            csv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
+            req = urllib.request.Request(csv_url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read().decode("utf-8-sig")
+            tab_rows = list(csv.reader(io.StringIO(raw)))
+            if not tab_rows:
+                continue
+            if len(tab_rows[0]) < 4 and str(tab_rows[0][0]).strip().upper() == "KEY":
+                continue
+            # If subsequent tab has a header row, skip its header row
+            if all_rows and _looks_like_header(tab_rows[0]):
+                tab_rows = tab_rows[1:]
+            all_rows.extend(tab_rows)
+        except Exception:
+            continue
+
+    return all_rows, "public_csv_all_tabs"
 
 
 def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID, owner_email: str = ADMIN_OWNER_EMAIL) -> Dict[str, Any]:
