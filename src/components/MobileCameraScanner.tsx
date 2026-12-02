@@ -14,6 +14,10 @@ import {
   ArrowLeft
 } from 'lucide-react';
 import { omrApi, formatMarks } from '../services/omrApi';
+import {
+  detectFourCornersAndSharpness,
+  evaluateOmrOnDevice,
+} from '../utils/fastOmrEngine';
 
 interface MobileCameraScannerProps {
   quizName: string;
@@ -51,6 +55,10 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const stableCountRef = useRef<number>(0);
   const lastFailAtRef = useRef<number>(0);
+  const templateRef = useRef<any>(null);
+  const answerKeyRef = useRef<Record<string, string>>({});
+  const studentsMapRef = useRef<Record<string, any>>({});
+  const scanSessionRef = useRef<number>(0);
 
   const [isScanning, setIsScanning] = useState(false);
   const [scanResult, setScanResult] = useState<any>(null);
@@ -131,10 +139,42 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
   }, []);
 
   useEffect(() => {
+    const cachedTpl = localStorage.getItem('omr_template_v2');
+    if (cachedTpl) {
+      try {
+        templateRef.current = JSON.parse(cachedTpl);
+      } catch {
+        // ignore
+      }
+    }
+    omrApi
+      .getTemplate()
+      .then((tpl) => {
+        templateRef.current = tpl;
+        localStorage.setItem('omr_template_v2', JSON.stringify(tpl));
+      })
+      .catch(() => {});
+
     omrApi
       .getAnswerKey(activeExamId)
-      .then((d) => setHasAnswerKey(Object.keys(d.answer_key || {}).length > 0))
+      .then((d) => {
+        const key = d.answer_key || {};
+        answerKeyRef.current = key;
+        setHasAnswerKey(Object.keys(key).length > 0);
+      })
       .catch(() => setHasAnswerKey(false));
+
+    omrApi
+      .getSheetStudents(false)
+      .then((res) => {
+        const map: Record<string, any> = {};
+        for (const s of res.students || []) {
+          if (s.roll_no) map[String(s.roll_no).trim()] = s;
+        }
+        studentsMapRef.current = map;
+      })
+      .catch(() => {});
+
     startCamera();
     return () => stopCamera();
   }, [activeExamId, startCamera, stopCamera]);
@@ -151,20 +191,32 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
     }
   };
 
-  const captureBlob = (scaleWidth?: number): Promise<Blob | null> => {
+  const capturePortraitFrame = (targetW: number = 960): Promise<{ blob: Blob | null; canvas: HTMLCanvasElement | null }> => {
     return new Promise((resolve) => {
       const video = videoRef.current;
       const canvas = canvasRef.current;
-      if (!video || !canvas || video.videoWidth === 0) return resolve(null);
+      if (!video || !canvas || video.videoWidth === 0) return resolve({ blob: null, canvas: null });
 
-      const targetW = scaleWidth && video.videoWidth > scaleWidth ? scaleWidth : video.videoWidth;
-      const targetH = Math.round((video.videoHeight / video.videoWidth) * targetW);
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return resolve(null);
-      ctx.drawImage(video, 0, 0, targetW, targetH);
-      canvas.toBlob((blob) => resolve(blob), 'image/jpeg', 0.92);
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      const targetRatio = 3 / 4;
+      let sx = 0, sy = 0, sw = vw, sh = vh;
+      if (vw / vh > targetRatio) {
+        sw = vh * targetRatio;
+        sx = (vw - sw) / 2;
+      } else {
+        sh = vw / targetRatio;
+        sy = (vh - sh) / 2;
+      }
+
+      const w = Math.min(targetW, Math.round(sw));
+      const h = Math.round(w * (4 / 3));
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return resolve({ blob: null, canvas: null });
+      ctx.drawImage(video, sx, sy, sw, sh, 0, 0, w, h);
+      canvas.toBlob((blob) => resolve({ blob, canvas }), 'image/jpeg', 0.9);
     });
   };
 
@@ -172,26 +224,80 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
     if (isScanning || scanResult) return;
     setIsScanning(true);
     setScanError(null);
-    setStatusText('OMR शीट स्कैन व Google Sheet से लिंक हो रही है...');
+    const sessionId = ++scanSessionRef.current;
 
     try {
-      const blob = await captureBlob(1150);
-      if (!blob) throw new Error('कैमरा फ्रेम प्राप्त नहीं हुआ');
+      const { blob, canvas } = await capturePortraitFrame(960);
+      if (!blob || !canvas) throw new Error('कैमरा फ्रेम प्राप्त नहीं हुआ');
 
+      // ZipGrade-speed On-Device Instant Grading (<50ms, 0 network wait)
+      let instantShown = false;
+      if (templateRef.current && Object.keys(answerKeyRef.current).length > 0) {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          const gray = new Uint8Array(canvas.width * canvas.height);
+          for (let i = 0, j = 0; i < imgData.length; i += 4, j++) {
+            gray[j] = (imgData[i] * 77 + imgData[i + 1] * 150 + imgData[i + 2] * 29) >> 8;
+          }
+          const cornerRes = detectFourCornersAndSharpness(gray, canvas.width, canvas.height);
+          if (cornerRes.corners) {
+            const onDevice = evaluateOmrOnDevice(
+              canvas,
+              templateRef.current,
+              answerKeyRef.current,
+              cornerRes.corners
+            );
+            const stu = onDevice.student_id ? studentsMapRef.current[onDevice.student_id] : null;
+            playSuccessBeep();
+            try {
+              navigator.vibrate?.(70);
+            } catch {
+              // ignore
+            }
+            setScanResult({
+              success: true,
+              roll_no: onDevice.student_id || 'Reading...',
+              id_method: onDevice.student_id ? 'ON_DEVICE_BUBBLE' : 'SYNCING_OCR',
+              student: stu,
+              student_name: stu?.name || (onDevice.student_id ? `Roll ${onDevice.student_id}` : 'Syncing Roll No...'),
+              level: stu?.level || 'Default',
+              score_data: onDevice.score_data,
+              overlay_image_url: onDevice.overlay_data_url,
+              saved_google_sheet: false,
+              syncing_sheet: true,
+            });
+            instantShown = true;
+            setIsScanning(false);
+          }
+        }
+      }
+
+      if (!instantShown) {
+        setStatusText('OMR शीट स्कैन हो रही है...');
+      }
+
+      // Background server verification + OCR Roll No + Google Sheet sync
       const res = await omrApi.scanCameraFrame(blob, quizName, activeExamId);
       if (!res.success) {
-        lastFailAtRef.current = Date.now();
-        stableCountRef.current = 0;
-        setScanError(res.error || 'OMR कोने स्पष्ट नहीं दिखे, कृपया पुनः प्रयास करें।');
-        setStatusText('4 काले कोने बॉक्स में लाएं...');
-      } else {
-        playSuccessBeep();
-        try {
-          navigator.vibrate?.(70);
-        } catch {
-          // ignore
+        if (!instantShown) {
+          lastFailAtRef.current = Date.now();
+          stableCountRef.current = 0;
+          setScanError(res.error || 'OMR कोने स्पष्ट नहीं दिखे, कृपया पुनः प्रयास करें।');
+          setStatusText('4 काले कोने बॉक्स में लाएं...');
         }
-        setScanResult(res);
+      } else {
+        if (!instantShown) {
+          playSuccessBeep();
+          try {
+            navigator.vibrate?.(70);
+          } catch {
+            // ignore
+          }
+        }
+        if (scanSessionRef.current === sessionId) {
+          setScanResult({ ...res, syncing_sheet: false });
+        }
         onScanSaved();
       }
     } catch (err: any) {
@@ -463,7 +569,9 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
               <CheckCircle2 className="w-6 h-6 text-emerald-100" />
               <div>
                 <div className="font-black text-sm sm:text-base">
-                  {scanResult.saved_google_sheet
+                  {scanResult.syncing_sheet
+                    ? '⚡ इंस्टेंट रिजल्ट! (Google Sheet में सेव हो रहा है...)'
+                    : scanResult.saved_google_sheet
                     ? '✅ अंक Google Sheet में सेव हो गए!'
                     : '✅ स्कैन सफल (लोकल सेव — Sheet Write Key पेंडिंग)'}
                 </div>
