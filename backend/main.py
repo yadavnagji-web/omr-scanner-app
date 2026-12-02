@@ -1376,6 +1376,7 @@ async def api_camera_scan_frame(
     file: UploadFile = File(...),
     quiz_name: str = Form("GK EXAM 2026"),
     exam_id: int = Form(1),
+    corners: Optional[str] = Form(None),
     user: Dict[str, Any] = Depends(require_user)
 ):
     """
@@ -1403,7 +1404,16 @@ async def api_camera_scan_frame(
         settings["marks_correct"] = exam.get("marks_per_right", settings["marks_correct"])
         settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
         settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
-    res = process_omr_sheet(img, custom_thresholds=settings["thresholds"], fast_mode=True)
+    parsed_corners = None
+    if corners:
+        try:
+            c_list = json.loads(corners)
+            if isinstance(c_list, list) and len(c_list) == 4:
+                parsed_corners = c_list
+        except Exception:
+            parsed_corners = None
+
+    res = process_omr_sheet(img, manual_corners=parsed_corners, custom_thresholds=settings["thresholds"], fast_mode=True)
     if not res["success"] or "warped_image" not in res:
         return {
             "success": False,

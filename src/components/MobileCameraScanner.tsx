@@ -17,6 +17,8 @@ import { omrApi, formatMarks } from '../services/omrApi';
 import {
   detectFourCornersAndSharpness,
   evaluateOmrOnDevice,
+  VIEWFINDER_WINDOWS,
+  type CornerBox,
 } from '../utils/fastOmrEngine';
 
 interface MobileCameraScannerProps {
@@ -50,6 +52,7 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
   const [statusText, setStatusText] = useState('कैमरा शुरू हो रहा है...');
   const [markersReady, setMarkersReady] = useState(false);
   const [cornerHits, setCornerHits] = useState<[boolean, boolean, boolean, boolean]>([false, false, false, false]);
+  const [cornerBoxes, setCornerBoxes] = useState<[CornerBox | null, CornerBox | null, CornerBox | null, CornerBox | null]>([null, null, null, null]);
   const [sharpness, setSharpness] = useState<number>(0);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -232,6 +235,7 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
 
       // ZipGrade-speed On-Device Instant Grading (<50ms, 0 network wait)
       let instantShown = false;
+      let lockedCornersForServer: number[][] | undefined = undefined;
       if (templateRef.current && Object.keys(answerKeyRef.current).length > 0) {
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         if (ctx) {
@@ -242,6 +246,7 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
           }
           const cornerRes = detectFourCornersAndSharpness(gray, canvas.width, canvas.height);
           if (cornerRes.corners) {
+            lockedCornersForServer = cornerRes.corners.map((p) => [p.x, p.y]);
             const onDevice = evaluateOmrOnDevice(
               canvas,
               templateRef.current,
@@ -278,7 +283,7 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
       }
 
       // Background server verification + OCR Roll No + Google Sheet sync
-      const res = await omrApi.scanCameraFrame(blob, quizName, activeExamId);
+      const res = await omrApi.scanCameraFrame(blob, quizName, activeExamId, lockedCornersForServer);
       if (!res.success) {
         if (!instantShown) {
           lastFailAtRef.current = Date.now();
@@ -424,30 +429,15 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
           gray[j] = (imgData[i] * 77 + imgData[i + 1] * 150 + imgData[i + 2] * 29) >> 8;
         }
 
-        // Check 4 corner boxes
-        const tl = detectCornerMarker(gray, pw, ph, 0.02, 0.02, 0.28, 0.25);
-        const tr = detectCornerMarker(gray, pw, ph, 0.72, 0.02, 0.98, 0.25);
-        const bl = detectCornerMarker(gray, pw, ph, 0.02, 0.75, 0.28, 0.98);
-        const br = detectCornerMarker(gray, pw, ph, 0.72, 0.75, 0.98, 0.98);
-        setCornerHits([tl, tr, bl, br]);
+        const res = detectFourCornersAndSharpness(gray, pw, ph);
+        setCornerHits(res.hits);
+        setCornerBoxes(res.boxes);
+        setSharpness(res.sharpness);
 
-        // Measure center sharpness (gradient energy)
-        let gradSum = 0;
-        let gradCnt = 0;
-        for (let y = Math.floor(ph * 0.25); y < Math.floor(ph * 0.75); y += 3) {
-          const row = y * pw;
-          for (let x = Math.floor(pw * 0.2); x < Math.floor(pw * 0.8); x += 3) {
-            gradSum += Math.abs(gray[row + x] - gray[row + x + 1]) + Math.abs(gray[row + x] - gray[row + pw + x]);
-            gradCnt++;
-          }
-        }
-        const sharp = gradCnt ? Math.round((gradSum / gradCnt) * 10) : 0;
-        setSharpness(sharp);
-
-        const allFour = tl && tr && bl && br;
+        const allFour = Boolean(res.corners);
         setMarkersReady(allFour);
 
-        if (allFour && sharp >= 60) {
+        if (allFour && res.sharpness >= 35) {
           stableCountRef.current += 1;
           setStatusText('लॉक हो गया! स्कैन हो रहा है...');
           if (stableCountRef.current >= 2) {
@@ -456,11 +446,11 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
           }
         } else {
           stableCountRef.current = 0;
-          const foundCount = [tl, tr, bl, br].filter(Boolean).length;
+          const foundCount = res.hits.filter(Boolean).length;
           setStatusText(
             foundCount === 4
               ? 'थोड़ा स्थिर रखें (Focusing)...'
-              : `4 काले कोने बॉक्स में लाएं (${foundCount}/4)`
+              : `Align squares in viewfinders (${foundCount}/4)`
           );
         }
       } finally {
@@ -694,13 +684,60 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
                 className="w-full h-full object-cover"
               />
 
-              {/* ZipGrade 3:4 Portrait Viewfinder Frame + 4 Individual Corner Target Boxes */}
-              <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-3 sm:p-6">
-                <div className="relative w-full max-w-[420px] aspect-[3/4] border border-white/20 rounded-2xl">
-                  <div className={`absolute top-2 left-2 w-11 h-11 border-4 rounded-lg transition-colors ${cornerHits[0] ? 'border-emerald-400 bg-emerald-400/20 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : 'border-amber-400/90'}`} />
-                  <div className={`absolute top-2 right-2 w-11 h-11 border-4 rounded-lg transition-colors ${cornerHits[1] ? 'border-emerald-400 bg-emerald-400/20 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : 'border-amber-400/90'}`} />
-                  <div className={`absolute bottom-2 left-2 w-11 h-11 border-4 rounded-lg transition-colors ${cornerHits[2] ? 'border-emerald-400 bg-emerald-400/20 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : 'border-amber-400/90'}`} />
-                  <div className={`absolute bottom-2 right-2 w-11 h-11 border-4 rounded-lg transition-colors ${cornerHits[3] ? 'border-emerald-400 bg-emerald-400/20 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : 'border-amber-400/90'}`} />
+              {/* ZipGrade 3:4 Portrait Viewfinder with Semi-Transparent Mask, 4 Clear Cutout Windows & Neon-Green Corner Highlights */}
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-2 sm:p-4">
+                <div className="relative w-full max-w-[440px] aspect-[3/4] overflow-hidden rounded-xl">
+                  {/* Semi-transparent dark overlay with 4 clear ZipGrade corner cutout windows */}
+                  <svg className="absolute inset-0 w-full h-full" viewBox="0 0 100 100" preserveAspectRatio="none">
+                    <defs>
+                      <mask id="zipgrade-cutouts">
+                        <rect x="0" y="0" width="100" height="100" fill="white" />
+                        {VIEWFINDER_WINDOWS.map(([x0, y0, x1, y1], idx) => (
+                          <rect
+                            key={idx}
+                            x={x0 * 100}
+                            y={y0 * 100}
+                            width={(x1 - x0) * 100}
+                            height={(y1 - y0) * 100}
+                            fill="black"
+                          />
+                        ))}
+                      </mask>
+                    </defs>
+                    <rect x="0" y="0" width="100" height="100" fill="rgba(0,0,0,0.45)" mask="url(#zipgrade-cutouts)" />
+                  </svg>
+
+                  {/* 4 Corner Window Borders */}
+                  {VIEWFINDER_WINDOWS.map(([x0, y0, x1, y1], idx) => (
+                    <div
+                      key={idx}
+                      style={{
+                        left: `${x0 * 100}%`,
+                        top: `${y0 * 100}%`,
+                        width: `${(x1 - x0) * 100}%`,
+                        height: `${(y1 - y0) * 100}%`,
+                      }}
+                      className={`absolute border-2 rounded transition-colors ${
+                        cornerHits[idx] ? 'border-white/70' : 'border-white/35'
+                      }`}
+                    />
+                  ))}
+
+                  {/* Tight Neon-Green Highlight Box directly around each detected black square (ZipGrade style!) */}
+                  {cornerBoxes.map((box, idx) =>
+                    box ? (
+                      <div
+                        key={`hit-${idx}`}
+                        style={{
+                          left: `${box.nx * 100}%`,
+                          top: `${box.ny * 100}%`,
+                          width: `${box.nw * 100}%`,
+                          height: `${box.nh * 100}%`,
+                        }}
+                        className="absolute border-[3px] border-[#00ff00] shadow-[0_0_10px_#00ff00] rounded-[2px]"
+                      />
+                    ) : null
+                  )}
                 </div>
               </div>
 

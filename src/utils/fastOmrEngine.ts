@@ -3,9 +3,18 @@ export interface Point2D {
   y: number;
 }
 
+export interface CornerBox {
+  /** Normalized 0..1 coordinates inside the 3:4 viewfinder */
+  nx: number;
+  ny: number;
+  nw: number;
+  nh: number;
+}
+
 export interface CornerDetectionResult {
   corners: [Point2D, Point2D, Point2D, Point2D] | null; // TL, TR, BL, BR
   hits: [boolean, boolean, boolean, boolean];
+  boxes: [CornerBox | null, CornerBox | null, CornerBox | null, CornerBox | null];
   sharpness: number;
 }
 
@@ -27,7 +36,15 @@ export interface OnDeviceScanResult {
   elapsed_ms: number;
 }
 
-function findCornerCentroidInZone(
+// 4 ZipGrade-style viewfinder windows (normalized 0..1 inside 3:4 portrait frame)
+export const VIEWFINDER_WINDOWS: [number, number, number, number][] = [
+  [0.03, 0.08, 0.23, 0.23], // TL
+  [0.77, 0.08, 0.97, 0.23], // TR
+  [0.03, 0.77, 0.23, 0.92], // BL
+  [0.77, 0.77, 0.97, 0.92], // BR
+];
+
+function findCornerInWindow(
   gray: Uint8Array,
   w: number,
   h: number,
@@ -35,18 +52,18 @@ function findCornerCentroidInZone(
   ry0: number,
   rx1: number,
   ry1: number
-): Point2D | null {
-  const xStart = Math.max(2, Math.floor(rx0 * w));
-  const yStart = Math.max(2, Math.floor(ry0 * h));
-  const xEnd = Math.min(w - 3, Math.floor(rx1 * w));
-  const yEnd = Math.min(h - 3, Math.floor(ry1 * h));
+): { center: Point2D; box: CornerBox } | null {
+  const xStart = Math.max(1, Math.floor(rx0 * w));
+  const yStart = Math.max(1, Math.floor(ry0 * h));
+  const xEnd = Math.min(w - 2, Math.floor(rx1 * w));
+  const yEnd = Math.min(h - 2, Math.floor(ry1 * h));
 
   let sum = 0;
   let cnt = 0;
   let minVal = 255;
-  for (let y = yStart; y < yEnd; y += 2) {
+  for (let y = yStart; y < yEnd; y++) {
     const row = y * w;
-    for (let x = xStart; x < xEnd; x += 2) {
+    for (let x = xStart; x < xEnd; x++) {
       const v = gray[row + x];
       sum += v;
       if (v < minVal) minVal = v;
@@ -55,34 +72,50 @@ function findCornerCentroidInZone(
   }
   if (cnt === 0) return null;
   const mean = sum / cnt;
-  if (mean - minVal < 36) return null;
+  // Require clear contrast between black marker and screen/paper background
+  if (mean - minVal < 30) return null;
 
-  const thresh = Math.min(135, minVal + (mean - minVal) * 0.42);
+  const thresh = minVal + (mean - minVal) * 0.45;
   let darkCount = 0;
   let sumX = 0;
   let sumY = 0;
-  for (let y = yStart; y < yEnd; y += 2) {
+  let minX = xEnd;
+  let maxX = xStart;
+  let minY = yEnd;
+  let maxY = yStart;
+
+  for (let y = yStart; y < yEnd; y++) {
     const row = y * w;
-    for (let x = xStart; x < xEnd; x += 2) {
+    for (let x = xStart; x < xEnd; x++) {
       if (gray[row + x] < thresh) {
         darkCount++;
         sumX += x;
         sumY += y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
       }
     }
   }
   const ratio = darkCount / cnt;
-  if (ratio < 0.02 || ratio > 0.45) return null;
+  if (ratio < 0.015 || ratio > 0.48) return null;
 
   const cx = sumX / darkCount;
   const cy = sumY / darkCount;
-  const maxR2 = Math.pow(Math.min(xEnd - xStart, yEnd - yStart) * 0.36, 2);
+  const maxR2 = Math.pow(Math.min(xEnd - xStart, yEnd - yStart) * 0.35, 2);
+
   let near = 0;
   let refSumX = 0;
   let refSumY = 0;
-  for (let y = yStart; y < yEnd; y += 2) {
+  let bMinX = xEnd;
+  let bMaxX = xStart;
+  let bMinY = yEnd;
+  let bMaxY = yStart;
+
+  for (let y = yStart; y < yEnd; y++) {
     const row = y * w;
-    for (let x = xStart; x < xEnd; x += 2) {
+    for (let x = xStart; x < xEnd; x++) {
       if (gray[row + x] < thresh) {
         const dx = x - cx;
         const dy = y - cy;
@@ -90,13 +123,31 @@ function findCornerCentroidInZone(
           near++;
           refSumX += x;
           refSumY += y;
+          if (x < bMinX) bMinX = x;
+          if (x > bMaxX) bMaxX = x;
+          if (y < bMinY) bMinY = y;
+          if (y > bMaxY) bMaxY = y;
         }
       }
     }
   }
-  if (near / darkCount < 0.55 || near === 0) return null;
+  if (near === 0 || near / darkCount < 0.50) return null;
 
-  return { x: refSumX / near, y: refSumY / near };
+  const bw = bMaxX - bMinX + 1;
+  const bh = bMaxY - bMinY + 1;
+  if (bw < 3 || bh < 3) return null;
+  const aspect = bw / bh;
+  if (aspect < 0.55 || aspect > 1.8) return null;
+
+  return {
+    center: { x: refSumX / near, y: refSumY / near },
+    box: {
+      nx: Math.max(0, (bMinX - 1) / w),
+      ny: Math.max(0, (bMinY - 1) / h),
+      nw: Math.min(1, (bw + 2) / w),
+      nh: Math.min(1, (bh + 2) / h),
+    },
+  };
 }
 
 export function detectFourCornersAndSharpness(
@@ -104,10 +155,10 @@ export function detectFourCornersAndSharpness(
   w: number,
   h: number
 ): CornerDetectionResult {
-  const tl = findCornerCentroidInZone(gray, w, h, 0.02, 0.02, 0.28, 0.25);
-  const tr = findCornerCentroidInZone(gray, w, h, 0.72, 0.02, 0.98, 0.25);
-  const bl = findCornerCentroidInZone(gray, w, h, 0.02, 0.75, 0.28, 0.98);
-  const br = findCornerCentroidInZone(gray, w, h, 0.72, 0.75, 0.98, 0.98);
+  const r0 = findCornerInWindow(gray, w, h, ...VIEWFINDER_WINDOWS[0]);
+  const r1 = findCornerInWindow(gray, w, h, ...VIEWFINDER_WINDOWS[1]);
+  const r2 = findCornerInWindow(gray, w, h, ...VIEWFINDER_WINDOWS[2]);
+  const r3 = findCornerInWindow(gray, w, h, ...VIEWFINDER_WINDOWS[3]);
 
   let gradSum = 0;
   let gradCnt = 0;
@@ -123,16 +174,13 @@ export function detectFourCornersAndSharpness(
   const sharpness = gradCnt ? Math.round((gradSum / gradCnt) * 10) : 0;
 
   return {
-    corners: tl && tr && bl && br ? [tl, tr, bl, br] : null,
-    hits: [Boolean(tl), Boolean(tr), Boolean(bl), Boolean(br)],
+    corners: r0 && r1 && r2 && r3 ? [r0.center, r1.center, r2.center, r3.center] : null,
+    hits: [Boolean(r0), Boolean(r1), Boolean(r2), Boolean(r3)],
+    boxes: [r0?.box ?? null, r1?.box ?? null, r2?.box ?? null, r3?.box ?? null],
     sharpness,
   };
 }
 
-/**
- * Computes 3x3 projective homography H mapping normalized template [0..1, 0..1]
- * corners [(0,0), (1,0), (0,1), (1,1)] -> detected image corners [TL, TR, BL, BR].
- */
 function computeHomographyFromUnitSquare(
   tl: Point2D,
   tr: Point2D,
@@ -152,7 +200,6 @@ function computeHomographyFromUnitSquare(
     [br.x, br.y],
   ];
 
-  // Build 8x9 augmented matrix for Gaussian elimination
   const A: number[][] = [];
   for (let i = 0; i < 4; i++) {
     const [sx, sy] = src[i];
@@ -230,10 +277,7 @@ function sampleBubbleFillScore(
     }
   }
   if (innerCnt === 0 || outerCnt === 0) return 0;
-  const innerMean = innerSum / innerCnt;
-  const outerMean = outerSum / outerCnt;
-  // Positive score when bubble interior is significantly darker than surrounding paper
-  return Math.max(0, outerMean - innerMean);
+  return Math.max(0, outerSum / outerCnt - innerSum / innerCnt);
 }
 
 export function evaluateOmrOnDevice(
@@ -259,7 +303,6 @@ export function evaluateOmrOnDevice(
   const sheetW = Math.hypot(corners[1].x - corners[0].x, corners[1].y - corners[0].y);
   const bubbleRadius = Math.max(3, sheetW * 0.0115);
 
-  // 1. Read Student ID bubbles (if filled)
   let studentId = '';
   const studentIdGrid = template?.studentId;
   if (Array.isArray(studentIdGrid)) {
@@ -274,13 +317,12 @@ export function evaluateOmrOnDevice(
           bestDigit = digit;
         }
       }
-      if (bestScore >= 22 && bestDigit) {
+      if (bestScore >= 20 && bestDigit) {
         studentId += bestDigit;
       }
     }
   }
 
-  // 2. Grade all 100 questions & draw checked overlay directly on canvas
   const qCoords = template?.questionCoordinates || {};
   const totalQuestions = template?.questionCount || 100;
   const detectedAnswers: Record<string, string> = {};
@@ -308,10 +350,10 @@ export function evaluateOmrOnDevice(
     const second = scores[1];
     let detected = 'BLANK';
 
-    if (!top || top.score < 20) {
+    if (!top || top.score < 18) {
       detected = 'BLANK';
       blank++;
-    } else if (second && second.score >= 22 && second.score > top.score * 0.72) {
+    } else if (second && second.score >= 20 && second.score > top.score * 0.72) {
       detected = 'MULTIPLE';
       multiple++;
     } else {

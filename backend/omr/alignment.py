@@ -68,67 +68,101 @@ def find_corner_markers(image: np.ndarray) -> Tuple[bool, Optional[np.ndarray], 
     # Preprocessing: blur slightly and binary threshold
     blurred = cv2.GaussianBlur(gray, (5, 5), 0)
     
-    # We test multiple thresholding methods to handle varied lighting / phone photos
+    # We test multiple thresholding methods to handle varied lighting, phone photos, and backlit monitors
     threshold_methods = [
-        lambda g: cv2.threshold(g, 60, 255, cv2.THRESH_BINARY_INV)[1],
+        lambda g: cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 31, 8),
+        lambda g: cv2.threshold(g, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)[1],
         lambda g: cv2.threshold(g, 80, 255, cv2.THRESH_BINARY_INV)[1],
-        lambda g: cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 41, 15)
+        lambda g: cv2.threshold(g, 125, 255, cv2.THRESH_BINARY_INV)[1],
+        lambda g: cv2.adaptiveThreshold(g, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY_INV, 41, 15),
     ]
-    
-    best_corners = None
-    min_score = float('inf')
-    
+
     for th_func in threshold_methods:
         thresh = th_func(blurred)
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        
+
         candidates = []
         for c in contours:
             area = cv2.contourArea(c)
-            # Alignment squares are typically between 0.03% and 0.5% of total page area
-            if 0.0003 * total_area < area < 0.008 * total_area:
+            # Alignment squares are typically between 0.012% and 0.8% of total image area
+            if 0.00012 * total_area < area < 0.008 * total_area:
                 peri = cv2.arcLength(c, True)
-                approx = cv2.approxPolyDP(c, 0.05 * peri, True)
-                if len(approx) == 4:
-                    x, y, bw, bh = cv2.boundingRect(approx)
+                approx = cv2.approxPolyDP(c, 0.06 * peri, True)
+                if 4 <= len(approx) <= 8:
+                    x, y, bw, bh = cv2.boundingRect(c)
+                    if bw < 6 or bh < 6:
+                        continue
                     aspect_ratio = float(bw) / float(bh)
-                    if 0.75 <= aspect_ratio <= 1.3:
+                    if 0.65 <= aspect_ratio <= 1.45:
                         extent = area / float(bw * bh)
-                        if extent > 0.70:
+                        if extent > 0.62:
                             candidates.append({
                                 'center': np.array([x + bw / 2.0, y + bh / 2.0]),
                                 'area': area,
                                 'bbox': (x, y, bw, bh)
                             })
-                            
+
         if len(candidates) >= 4:
-            # Partition page into 4 quadrants
-            tl_cands = [c for c in candidates if c['center'][0] < 0.45 * w and c['center'][1] < 0.45 * h]
-            tr_cands = [c for c in candidates if c['center'][0] > 0.55 * w and c['center'][1] < 0.45 * h]
-            bl_cands = [c for c in candidates if c['center'][0] < 0.45 * w and c['center'][1] > 0.55 * h]
-            br_cands = [c for c in candidates if c['center'][0] > 0.55 * w and c['center'][1] > 0.55 * h]
-            
+            # Partition around candidate cloud midpoint (handles sheets not centered in full frame)
+            xs_c = [c['center'][0] for c in candidates]
+            ys_c = [c['center'][1] for c in candidates]
+            mid_x = (min(xs_c) + max(xs_c)) / 2.0
+            mid_y = (min(ys_c) + max(ys_c)) / 2.0
+
+            tl_cands = [c for c in candidates if c['center'][0] < mid_x and c['center'][1] < mid_y]
+            tr_cands = [c for c in candidates if c['center'][0] >= mid_x and c['center'][1] < mid_y]
+            bl_cands = [c for c in candidates if c['center'][0] < mid_x and c['center'][1] >= mid_y]
+            br_cands = [c for c in candidates if c['center'][0] >= mid_x and c['center'][1] >= mid_y]
+
             if tl_cands and tr_cands and bl_cands and br_cands:
-                # Pick outermost in each quadrant
-                tl = min(tl_cands, key=lambda c: c['center'][0] + c['center'][1])['center']
-                tr = min(tr_cands, key=lambda c: -c['center'][0] + c['center'][1])['center']
-                bl = min(bl_cands, key=lambda c: c['center'][0] - c['center'][1])['center']
-                br = max(br_cands, key=lambda c: c['center'][0] + c['center'][1])['center']
-                
-                # Check geometric validity of quadrilateral
-                w_top = np.linalg.norm(tr - tl)
-                w_bot = np.linalg.norm(br - bl)
-                h_left = np.linalg.norm(bl - tl)
-                h_right = np.linalg.norm(br - tr)
-                
-                width_ratio = min(w_top, w_bot) / max(w_top, w_bot)
-                height_ratio = min(h_left, h_right) / max(h_left, h_right)
-                aspect = (h_left + h_right) / (w_top + w_bot)
-                
-                # Expected aspect ratio of ZipGrade sheet rectangle is ~1.35
-                if width_ratio > 0.75 and height_ratio > 0.75 and 1.15 <= aspect <= 1.55:
-                    pts = np.float32([tl, tr, bl, br])
-                    return True, pts, {"method": "quadrant", "candidates_count": len(candidates), "aspect": aspect}
+                # Try matching similar-sized squares first, or outermost corners
+                best_rect = None
+                best_err = float('inf')
+                for ctl in tl_cands:
+                    for ctr in tr_cands:
+                        for cbl in bl_cands:
+                            for cbr in br_cands:
+                                tl, tr, bl, br = ctl['center'], ctr['center'], cbl['center'], cbr['center']
+                                w_top = np.linalg.norm(tr - tl)
+                                w_bot = np.linalg.norm(br - bl)
+                                h_left = np.linalg.norm(bl - tl)
+                                h_right = np.linalg.norm(br - tr)
+                                if min(w_top, w_bot, h_left, h_right) < 40:
+                                    continue
+                                width_ratio = min(w_top, w_bot) / max(w_top, w_bot)
+                                height_ratio = min(h_left, h_right) / max(h_left, h_right)
+                                aspect = (h_left + h_right) / (w_top + w_bot)
+                                areas = [ctl['area'], ctr['area'], cbl['area'], cbr['area']]
+                                area_ratio = min(areas) / max(areas)
+                                # Ensure top/bottom edges and left/right edges are roughly parallel (reject random taskbar/icon hits)
+                                v_top = tr - tl
+                                v_bot = br - bl
+                                v_left = bl - tl
+                                v_right = br - tr
+                                cos_tb = float(np.dot(v_top, v_bot)) / (w_top * w_bot + 1e-6)
+                                cos_lr = float(np.dot(v_left, v_right)) / (h_left * h_right + 1e-6)
+                                # Sheet edges must be roughly horizontal/vertical (not a 45-deg diamond of bubbles)
+                                horiz_ok = abs(float(tl[1] - tr[1])) < 0.28 * w_top and abs(float(bl[1] - br[1])) < 0.28 * w_bot
+                                vert_ok = abs(float(tl[0] - bl[0])) < 0.28 * h_left and abs(float(tr[0] - br[0])) < 0.28 * h_right
+                                if (
+                                    width_ratio > 0.78
+                                    and height_ratio > 0.78
+                                    and 1.12 <= aspect <= 1.60
+                                    and area_ratio > 0.40
+                                    and cos_tb > 0.94
+                                    and cos_lr > 0.94
+                                    and horiz_ok
+                                    and vert_ok
+                                ):
+                                    # Prefer large outer sheet frame over small internal bubble rectangles
+                                    err = abs(aspect - 1.35) + (1.0 - width_ratio) + (1.0 - height_ratio) - 0.8 * (w_top / float(w))
+                                    if err < best_err:
+                                        best_err = err
+                                        best_rect = (np.float32([tl, tr, bl, br]), aspect)
+
+                if best_rect is not None:
+                    pts, aspect = best_rect
+                    return True, pts, {"method": "quadrant_best", "candidates_count": len(candidates), "aspect": float(aspect)}
 
     return False, None, {"method": "failed", "candidates_count": 0}
 

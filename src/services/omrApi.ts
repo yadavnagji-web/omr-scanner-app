@@ -330,11 +330,19 @@ export const omrApi = {
     return res.json();
   },
 
-  async scanCameraFrame(blob: Blob, quizName: string = 'GK EXAM 2026', examId: number = 1): Promise<any> {
+  async scanCameraFrame(
+    blob: Blob,
+    quizName: string = 'GK EXAM 2026',
+    examId: number = 1,
+    corners?: number[][]
+  ): Promise<any> {
     const formData = new FormData();
     formData.append('file', blob, 'capture.jpg');
     formData.append('quiz_name', quizName);
     formData.append('exam_id', String(examId));
+    if (corners && corners.length === 4) {
+      formData.append('corners', JSON.stringify(corners));
+    }
     const res = await fetch(`${API_BASE}/camera/scan-frame`, {
       method: 'POST',
       headers: { ...getAuthHeaders() },
