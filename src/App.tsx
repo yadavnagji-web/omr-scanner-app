@@ -205,21 +205,41 @@ export function App() {
 
   if (!isAuthenticated) {
     return (
-      <LoginScreen
-        onLoginSuccess={(u) => {
-          setCurrentUser(u);
-          setIsAuthenticated(true);
-          setActiveTab('dashboard');
-          loadClasses();
-          refreshData();
-        }}
-        onOpenPublicResult={() => {
-          const url = new URL(window.location.href);
-          url.searchParams.set('page', 'result');
-          window.history.pushState({}, '', url.toString());
-          setIsPublicMode(true);
-        }}
-      />
+      <>
+        <LoginScreen
+          onLoginSuccess={(u) => {
+            setCurrentUser(u);
+            setIsAuthenticated(true);
+            setActiveTab('dashboard');
+            loadClasses();
+            refreshData();
+          }}
+          onOpenPublicResult={() => {
+            const url = new URL(window.location.href);
+            url.searchParams.set('page', 'result');
+            window.history.pushState({}, '', url.toString());
+            setIsPublicMode(true);
+          }}
+          onInstallApp={handleInstallApp}
+        />
+        {showInstallHelp && (
+          <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl space-y-3 text-center">
+              <h3 className="text-base font-black text-slate-900">Install OMR Scanner App</h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Android Chrome में ऊपर <b>⋮ (3 dots) ➔ Add to Home screen / Install App</b> दबाएं।<br />
+                iPhone Safari में नीचे <b>Share ➔ Add to Home Screen</b> दबाएं।
+              </p>
+              <button
+                onClick={() => setShowInstallHelp(false)}
+                className="w-full py-2.5 rounded-xl bg-blue-600 text-white text-xs font-black"
+              >
+                ठीक है (Close)
+              </button>
+            </div>
+          </div>
+        )}
+      </>
     );
   }
 

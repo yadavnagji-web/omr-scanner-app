@@ -15,17 +15,23 @@ import {
   KeyRound,
   ArrowLeft,
   CheckCircle2,
+  Download,
 } from 'lucide-react';
 import { omrApi } from '../services/omrApi';
 
 interface LoginScreenProps {
   onLoginSuccess: (user: { email: string; role: 'admin' | 'user'; name?: string }) => void;
   onOpenPublicResult: () => void;
+  onInstallApp?: () => void;
 }
 
 type AuthMode = 'login' | 'register' | 'forgot-email' | 'forgot-password';
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess, onOpenPublicResult }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({
+  onLoginSuccess,
+  onOpenPublicResult,
+  onInstallApp,
+}) => {
   const [mode, setMode] = useState<AuthMode>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -125,7 +131,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess, onOpen
   return (
     <div className="min-h-screen bg-gradient-to-br from-[#0a1d37] via-[#123562] to-[#1a4980] flex items-center justify-center p-4">
       <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-white/20 overflow-hidden">
-        <div className="bg-gradient-to-r from-[#0d2a4a] to-[#174e8a] text-white p-5 text-center">
+        <div className="bg-gradient-to-r from-[#0d2a4a] to-[#174e8a] text-white p-5 text-center relative">
+          {onInstallApp && (
+            <button
+              type="button"
+              onClick={onInstallApp}
+              className="absolute top-3.5 right-3.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shadow-md transition"
+              title="Install OMR App"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Install App</span>
+            </button>
+          )}
           <div className="w-16 h-16 mx-auto rounded-2xl bg-white p-1.5 shadow-lg mb-2.5">
             <img src="/omr_logo.png" alt="OMR Logo" className="w-full h-full object-contain" />
           </div>
