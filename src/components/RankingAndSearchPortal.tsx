@@ -98,6 +98,10 @@ export const RankingAndSearchPortal: React.FC<RankingAndSearchPortalProps> = ({
   const [editingStudent, setEditingStudent] = useState<any>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
+  // Level-wise filter & search for Registered Students
+  const [selectedLevel, setSelectedLevel] = useState<string>('ALL');
+  const [studentQuery, setStudentQuery] = useState<string>('');
+
   const publicResultUrl =
     isAdmin || !userEmail
       ? `${window.location.origin}/?page=result`
@@ -108,7 +112,7 @@ export const RankingAndSearchPortal: React.FC<RankingAndSearchPortalProps> = ({
     try {
       const [st, stuRes, slideInfo] = await Promise.all([
         omrApi.getSheetStatus(),
-        omrApi.getSheetStudents(),
+        omrApi.getSheetStudents(true).catch(() => omrApi.getSheetStudents(false)),
         omrApi.getCertificateTemplateInfo().catch(() => null),
       ]);
       setSheetStatus(st);
@@ -665,7 +669,7 @@ export const RankingAndSearchPortal: React.FC<RankingAndSearchPortalProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                         <a
-                          href={omrApi.getCertificateDownloadUrl(t.roll_no)}
+                          href={omrApi.getCertificateDownloadUrl(t.roll_no, userEmail || undefined)}
                           className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs flex items-center gap-1"
                         >
                           <Download className="w-3.5 h-3.5" /> PDF
@@ -680,82 +684,148 @@ export const RankingAndSearchPortal: React.FC<RankingAndSearchPortalProps> = ({
         </div>
       )}
 
-      {/* All Google Sheet Students */}
-      <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-        <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 font-black text-slate-800 text-sm flex justify-between items-center">
-          <span>सभी पंजीकृत छात्र (Google Sheet डेटा)</span>
-          {loading && <Loader2 className="w-4 h-4 animate-spin text-blue-600" />}
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs sm:text-sm">
-            <thead className="bg-slate-100 text-slate-600 font-bold">
-              <tr>
-                <th className="p-3">Roll No</th>
-                <th className="p-3">Name</th>
-                <th className="p-3 hidden sm:table-cell">Father Name</th>
-                <th className="p-3">Level</th>
-                <th className="p-3">Marks / Total</th>
-                <th className="p-3">Rank</th>
-                <th className="p-3 text-right">Certificate</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {students.map((s) => (
-                <tr key={s.roll_no} className="hover:bg-slate-50">
-                  <td className="p-3 font-black text-blue-700">{s.roll_no}</td>
-                  <td className="p-3 font-bold text-slate-900">
-                    {s.name}
-                    <div className="sm:hidden text-[11px] text-slate-500 font-normal">{s.father_name}</div>
-                  </td>
-                  <td className="p-3 hidden sm:table-cell text-slate-600">{s.father_name}</td>
-                  <td className="p-3 text-xs font-semibold text-slate-700">{s.level}</td>
-                  <td className="p-3 font-black text-emerald-700">
-                    {s.marks !== null && s.marks !== undefined
-                      ? `${formatMarks(s.marks)} / ${formatMarks(s.total_marks || 300)}`
-                      : `- / ${formatMarks(s.total_marks || 300)}`}
-                  </td>
-                  <td className="p-3 font-black text-amber-600">{s.rank ? `#${s.rank}` : '-'}</td>
-                  <td className="p-3 text-right">
-                    <div className="inline-flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setEditingStudent({ ...s })}
-                        className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700"
-                        title="Edit Student"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
-                      {s.marks !== null && s.marks !== undefined && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteTopperResult(s.roll_no, s.name)}
-                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700"
-                          title="Clear Result"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      <a
-                        href={omrApi.getCertificateDownloadUrl(s.roll_no)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs"
-                      >
-                        <Download className="w-3.5 h-3.5" /> PDF
-                      </a>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {!loading && students.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="p-6 text-center text-slate-400 font-semibold">
-                    कोई छात्र नहीं मिला। "Sync Sheet" दबाएं।
-                  </td>
-                </tr>
+      {/* All Google Sheet Students — Level-wise (लेवल के अनुसार) */}
+      {(() => {
+        const levelCounts: Record<string, number> = {};
+        for (const s of students) {
+          const lv = (s.level || 'General').trim() || 'General';
+          levelCounts[lv] = (levelCounts[lv] || 0) + 1;
+        }
+        const levelNames = Object.keys(levelCounts).sort();
+        const q = studentQuery.trim().toLowerCase();
+        const filteredStudents = students.filter((s) => {
+          const lv = (s.level || 'General').trim() || 'General';
+          if (selectedLevel !== 'ALL' && lv !== selectedLevel) return false;
+          if (!q) return true;
+          return (
+            String(s.roll_no || '').toLowerCase().includes(q) ||
+            String(s.name || '').toLowerCase().includes(q) ||
+            String(s.father_name || '').toLowerCase().includes(q) ||
+            String(s.village || '').toLowerCase().includes(q)
+          );
+        });
+
+        return (
+          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="font-black text-slate-800 text-sm flex items-center gap-2">
+                  <span>सभी पंजीकृत छात्र — लेवल के अनुसार ({filteredStudents.length} / {students.length})</span>
+                  {loading && <Loader2 className="w-4 h-4 animate-spin text-blue-600" />}
+                </span>
+                <input
+                  type="text"
+                  value={studentQuery}
+                  onChange={(e) => setStudentQuery(e.target.value)}
+                  placeholder="Roll No / नाम / गाँव खोजें..."
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 text-xs font-semibold bg-white outline-none focus:border-blue-500 w-full sm:w-56"
+                />
+              </div>
+
+              {/* Level Filter Pills */}
+              {levelNames.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedLevel('ALL')}
+                    className={`px-3 py-1 rounded-full text-xs font-black transition ${
+                      selectedLevel === 'ALL'
+                        ? 'bg-blue-600 text-white shadow-sm'
+                        : 'bg-white border border-slate-200 text-slate-700 hover:bg-blue-50'
+                    }`}
+                  >
+                    सभी Levels ({students.length})
+                  </button>
+                  {levelNames.map((lv) => (
+                    <button
+                      key={lv}
+                      type="button"
+                      onClick={() => setSelectedLevel(lv)}
+                      className={`px-3 py-1 rounded-full text-xs font-black transition ${
+                        selectedLevel === lv
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-blue-50'
+                      }`}
+                    >
+                      {lv} ({levelCounts[lv]})
+                    </button>
+                  ))}
+                </div>
               )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs sm:text-sm">
+                <thead className="bg-slate-100 text-slate-600 font-bold">
+                  <tr>
+                    <th className="p-3">Roll No</th>
+                    <th className="p-3">Name</th>
+                    <th className="p-3 hidden sm:table-cell">Father Name</th>
+                    <th className="p-3">Level</th>
+                    <th className="p-3">Marks / Total</th>
+                    <th className="p-3">Rank</th>
+                    <th className="p-3 text-right">Certificate</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredStudents.map((s) => (
+                    <tr key={s.roll_no} className="hover:bg-slate-50">
+                      <td className="p-3 font-black text-blue-700">{s.roll_no}</td>
+                      <td className="p-3 font-bold text-slate-900">
+                        {s.name}
+                        <div className="sm:hidden text-[11px] text-slate-500 font-normal">{s.father_name}</div>
+                      </td>
+                      <td className="p-3 hidden sm:table-cell text-slate-600">{s.father_name}</td>
+                      <td className="p-3 text-xs font-semibold text-slate-700">{s.level || 'General'}</td>
+                      <td className="p-3 font-black text-emerald-700">
+                        {s.marks !== null && s.marks !== undefined
+                          ? `${formatMarks(s.marks)} / ${formatMarks(s.total_marks || 300)}`
+                          : `- / ${formatMarks(s.total_marks || 300)}`}
+                      </td>
+                      <td className="p-3 font-black text-amber-600">{s.rank ? `#${s.rank}` : '-'}</td>
+                      <td className="p-3 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingStudent({ ...s })}
+                            className="p-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700"
+                            title="Edit Student"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          {s.marks !== null && s.marks !== undefined && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteTopperResult(s.roll_no, s.name)}
+                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700"
+                              title="Clear Result"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <a
+                            href={omrApi.getCertificateDownloadUrl(s.roll_no, userEmail || undefined)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-xs"
+                          >
+                            <Download className="w-3.5 h-3.5" /> PDF
+                          </a>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!loading && filteredStudents.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="p-6 text-center text-slate-400 font-semibold">
+                        कोई छात्र नहीं मिला। "Sync Sheet" दबाएं या Level बदलें।
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Admin Only: Registered Users Directory */}
       {isAdmin && (

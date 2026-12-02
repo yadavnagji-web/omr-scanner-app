@@ -149,8 +149,25 @@ export function App() {
   useEffect(() => {
     if (isAuthenticated && !isPublicMode) {
       refreshData();
+      const email = (currentUser?.email || localStorage.getItem('omr_admin_email') || 'default').trim().toLowerCase();
+      const keyStorageId = `omr_saved_key_${email}_${activeExamId}`;
+      omrApi.getAnswerKey(activeExamId).then(async (res) => {
+        if (Object.keys(res.answer_key || {}).length === 0) {
+          const cachedRaw = localStorage.getItem(keyStorageId);
+          if (cachedRaw) {
+            try {
+              const cached = JSON.parse(cachedRaw);
+              if (cached && Object.keys(cached).length > 0) {
+                await omrApi.saveAnswerKey(cached, activeExamId);
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+      }).catch(() => {});
     }
-  }, [activeExamId, isAuthenticated, isPublicMode, refreshData]);
+  }, [activeExamId, isAuthenticated, isPublicMode, currentUser, refreshData]);
 
   const handleLogout = () => {
     localStorage.removeItem('omr_admin_token');

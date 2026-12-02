@@ -869,7 +869,7 @@ def clear_key(exam_id: int = 1):
     return {"success": True, "message": "Answer key cleared"}
 
 @app.post("/api/answer-key/import-csv")
-async def import_answer_key_csv(file: UploadFile = File(...)):
+async def import_answer_key_csv(file: UploadFile = File(...), exam_id: int = 1):
     """Imports answer key from CSV (Question,Answer)."""
     content = await file.read()
     text = content.decode("utf-8")
@@ -886,12 +886,12 @@ async def import_answer_key_csv(file: UploadFile = File(...)):
     if not key_dict:
         raise HTTPException(status_code=400, detail="No valid answers found in CSV. Expected format: Question,Answer")
         
-    save_answer_key(key_dict, exam_id=1)
+    save_answer_key(key_dict, exam_id=exam_id or 1)
     return {"success": True, "imported_count": len(key_dict), "answer_key": key_dict}
 
 @app.post("/api/answer-key/upload-sheet")
 @app.post("/api/answer-key/upload-sheet/")
-async def upload_answer_key_sheet(file: UploadFile = File(...)):
+async def upload_answer_key_sheet(file: UploadFile = File(...), exam_id: int = 1):
     """Uploads a master filled OMR sheet (PDF or image) to automatically scan and set the answer key."""
     ext = os.path.splitext(file.filename)[1].lower()
     if ext not in [".pdf", ".jpg", ".jpeg", ".png"]:
@@ -919,10 +919,11 @@ async def upload_answer_key_sheet(file: UploadFile = File(...)):
     if not key_dict:
         raise HTTPException(status_code=400, detail="No marked bubbles found on this OMR sheet.")
         
-    save_answer_key(key_dict, exam_id=1)
+    eid = exam_id or 1
+    save_answer_key(key_dict, exam_id=eid)
     
     # Recalculate scores for existing scan results
-    updated_key = get_answer_key(1)
+    updated_key = get_answer_key(eid)
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT id, detected_answers FROM scan_results WHERE detected_answers IS NOT NULL")
@@ -1301,11 +1302,11 @@ def api_sheet_sync(user: Dict[str, Any] = Depends(require_user)):
 
 
 @app.get("/api/sheet/students")
-def api_sheet_students(user: Dict[str, Any] = Depends(require_user)):
+def api_sheet_students(refresh: bool = False, user: Dict[str, Any] = Depends(require_user)):
     owner_email = user["email"]
     sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
     students = get_all_sheet_students(owner_email=owner_email)
-    if not students:
+    if refresh or not students:
         try:
             sync_students_from_sheet(sheet_id, owner_email=owner_email)
             students = get_all_sheet_students(owner_email=owner_email)
@@ -1371,6 +1372,7 @@ async def api_camera_check_frame(file: UploadFile = File(...)):
 
 @app.post("/api/camera/scan-frame")
 async def api_camera_scan_frame(
+    bg_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     quiz_name: str = Form("GK EXAM 2026"),
     exam_id: int = Form(1),
@@ -1401,7 +1403,7 @@ async def api_camera_scan_frame(
         settings["marks_correct"] = exam.get("marks_per_right", settings["marks_correct"])
         settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
         settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
-    res = process_omr_sheet(img, custom_thresholds=settings["thresholds"])
+    res = process_omr_sheet(img, custom_thresholds=settings["thresholds"], fast_mode=True)
     if not res["success"] or "warped_image" not in res:
         return {
             "success": False,
@@ -1439,7 +1441,9 @@ async def api_camera_scan_frame(
     apps_script_url = user.get("apps_script_url") or ""
 
     roll_no = (res.get("student_id") or "").strip()
-    sheet_stu = get_student_by_roll(roll_no, auto_sync=True, sheet_id=sheet_id, owner_email=owner_email) if roll_no else None
+    sheet_stu = get_student_by_roll(roll_no, auto_sync=False, sheet_id=sheet_id, owner_email=owner_email) if roll_no else None
+    if roll_no and not sheet_stu and not get_all_sheet_students(owner_email=owner_email):
+        sheet_stu = get_student_by_roll(roll_no, auto_sync=True, sheet_id=sheet_id, owner_email=owner_email)
     st_name = (sheet_stu.get("name") if sheet_stu else None) or res["header_fields"].get("name") or (f"Roll {roll_no}" if roll_no else "Unknown")
     st_level = (sheet_stu.get("level") if sheet_stu else None) or res["header_fields"].get("class") or "Default"
 
@@ -1463,12 +1467,21 @@ async def api_camera_scan_frame(
         json.dumps(res["confidences"]), json.dumps({}), exam_id, owner_email
     ))
     result_id = c.lastrowid
+    if roll_no and sheet_stu:
+        c.execute("""
+        UPDATE sheet_students
+        SET total_marks = ?, marks = ?, correct = ?, wrong = ?, percentage = ?, scan_status = 'SCANNED', updated_at = CURRENT_TIMESTAMP
+        WHERE owner_email = ? AND roll_no = ?
+        """, (
+            score_data["total_marks"], score_data["score"], score_data["correct"],
+            score_data["wrong"], score_data["percentage"], owner_email, roll_no
+        ))
     conn.commit()
     conn.close()
 
-    sheet_sync = None
     if roll_no:
-        sheet_sync = save_student_marks_to_sheet(
+        bg_tasks.add_task(
+            save_student_marks_to_sheet,
             roll_no=roll_no,
             marks=score_data["score"],
             correct=score_data["correct"],
@@ -1485,13 +1498,13 @@ async def api_camera_scan_frame(
         "result_id": result_id,
         "roll_no": roll_no,
         "id_method": res.get("student_id_method", "UNKNOWN"),
-        "student": sheet_sync["student"] if sheet_sync else sheet_stu,
+        "student": sheet_stu,
         "student_name": st_name,
         "level": st_level,
         "score_data": score_data,
         "overlay_image_url": overlay_rel,
         "aligned_image_url": aligned_rel,
-        "saved_google_sheet": sheet_sync["saved_google_sheet"] if sheet_sync else False,
+        "saved_google_sheet": bool(roll_no and (apps_script_url or sheet_stu)),
         "saved_local": True
     }
 

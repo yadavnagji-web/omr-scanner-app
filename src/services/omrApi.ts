@@ -188,10 +188,10 @@ export const omrApi = {
     return res.json();
   },
 
-  async importAnswerKeyCsv(file: File): Promise<any> {
+  async importAnswerKeyCsv(file: File, examId: number = 1): Promise<any> {
     const formData = new FormData();
     formData.append('file', file);
-    const res = await fetch(`${API_BASE}/answer-key/import-csv`, {
+    const res = await fetch(`${API_BASE}/answer-key/import-csv?exam_id=${examId}`, {
       method: 'POST',
       body: formData,
     });
@@ -202,10 +202,10 @@ export const omrApi = {
     return res.json();
   },
 
-  async uploadAnswerKeySheet(file: File): Promise<any> {
+  async uploadAnswerKeySheet(file: File, examId: number = 1): Promise<any> {
     const formData = new FormData();
     formData.append('file', file);
-    const res = await fetch(`${API_BASE}/answer-key/upload-sheet`, {
+    const res = await fetch(`${API_BASE}/answer-key/upload-sheet?exam_id=${examId}`, {
       method: 'POST',
       body: formData,
     });
@@ -280,8 +280,9 @@ export const omrApi = {
     return res.json();
   },
 
-  async getSheetStudents(): Promise<{ students: any[]; total: number }> {
-    const res = await fetch(`${API_BASE}/sheet/students`, { headers: { ...getAuthHeaders() } });
+  async getSheetStudents(refresh: boolean = false): Promise<{ students: any[]; total: number }> {
+    const url = refresh ? `${API_BASE}/sheet/students?refresh=true` : `${API_BASE}/sheet/students`;
+    const res = await fetch(url, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to fetch students');
     return res.json();
   },

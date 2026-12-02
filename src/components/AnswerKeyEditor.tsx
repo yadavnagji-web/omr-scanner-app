@@ -41,6 +41,8 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const options = ['A', 'B', 'C', 'D', 'E'];
+  const ownerEmail = (localStorage.getItem('omr_admin_email') || 'default').trim().toLowerCase();
+  const keyStorageId = `omr_saved_key_${ownerEmail}_${activeExamId}`;
 
   useEffect(() => {
     loadKey();
@@ -49,9 +51,31 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({
   const loadKey = async () => {
     try {
       const data = await omrApi.getAnswerKey(activeExamId);
-      setAnswers(data.answer_key || {});
+      const serverKey = data.answer_key || {};
+      if (Object.keys(serverKey).length > 0) {
+        setAnswers(serverKey);
+        localStorage.setItem(keyStorageId, JSON.stringify(serverKey));
+      } else {
+        const cachedRaw = localStorage.getItem(keyStorageId);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (cached && Object.keys(cached).length > 0) {
+            setAnswers(cached);
+            await omrApi.saveAnswerKey(cached, activeExamId);
+            return;
+          }
+        }
+        setAnswers({});
+      }
     } catch {
-      // ignore
+      const cachedRaw = localStorage.getItem(keyStorageId);
+      if (cachedRaw) {
+        try {
+          setAnswers(JSON.parse(cachedRaw));
+        } catch {
+          // ignore
+        }
+      }
     }
   };
 
@@ -75,6 +99,7 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({
 
     try {
       await omrApi.saveAnswerKey(answers, activeExamId);
+      localStorage.setItem(keyStorageId, JSON.stringify(answers));
       setSuccessMsg(`✓ [${activeClassName}] उत्तर कुंजी सहेजी गई (${Object.keys(answers).length}/100 प्रश्न अपडेट)`);
       if (onKeySaved) onKeySaved();
       setTimeout(() => setSuccessMsg(null), 3500);
@@ -89,6 +114,7 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({
     if (!window.confirm('क्या आप उत्तर कुंजी के सभी 100 प्रश्नों को साफ़ (Clear) करना चाहते हैं?')) return;
     try {
       await omrApi.clearAnswerKey(activeExamId);
+      localStorage.removeItem(keyStorageId);
       setAnswers({});
       setSuccessMsg('उत्तर कुंजी साफ़ कर दी गई है।');
       if (onKeySaved) onKeySaved();
@@ -100,8 +126,9 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({
 
   const handleCsvImport = async (file: File) => {
     try {
-      const res = await omrApi.importAnswerKeyCsv(file);
+      const res = await omrApi.importAnswerKeyCsv(file, activeExamId);
       setAnswers(res.answer_key);
+      localStorage.setItem(keyStorageId, JSON.stringify(res.answer_key || {}));
       setSuccessMsg(`CSV से ${res.imported_count} उत्तर सफलतापूर्वक इम्पोर्ट हुए!`);
       if (onKeySaved) onKeySaved();
       setTimeout(() => setSuccessMsg(null), 3500);
@@ -116,8 +143,9 @@ export const AnswerKeyEditor: React.FC<AnswerKeyEditorProps> = ({
     setSuccessMsg(null);
 
     try {
-      const res = await omrApi.uploadAnswerKeySheet(file);
+      const res = await omrApi.uploadAnswerKeySheet(file, activeExamId);
       setAnswers(res.answer_key);
+      localStorage.setItem(keyStorageId, JSON.stringify(res.answer_key || {}));
       setSuccessMsg(res.message || `मास्टर OMR शीट स्कैन सफल! ${res.detected_count} उत्तर मिले।`);
       if (onKeySaved) onKeySaved();
       setTimeout(() => setSuccessMsg(null), 4000);

@@ -45,7 +45,12 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
   const [hasAnswerKey, setHasAnswerKey] = useState(true);
   const [statusText, setStatusText] = useState('कैमरा शुरू हो रहा है...');
   const [markersReady, setMarkersReady] = useState(false);
+  const [cornerHits, setCornerHits] = useState<[boolean, boolean, boolean, boolean]>([false, false, false, false]);
   const [sharpness, setSharpness] = useState<number>(0);
+
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stableCountRef = useRef<number>(0);
+  const lastFailAtRef = useRef<number>(0);
 
   const [isScanning, setIsScanning] = useState(false);
   const [scanResult, setScanResult] = useState<any>(null);
@@ -170,15 +175,22 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
     setStatusText('OMR शीट स्कैन व Google Sheet से लिंक हो रही है...');
 
     try {
-      const blob = await captureBlob();
+      const blob = await captureBlob(1150);
       if (!blob) throw new Error('कैमरा फ्रेम प्राप्त नहीं हुआ');
 
       const res = await omrApi.scanCameraFrame(blob, quizName, activeExamId);
       if (!res.success) {
+        lastFailAtRef.current = Date.now();
+        stableCountRef.current = 0;
         setScanError(res.error || 'OMR कोने स्पष्ट नहीं दिखे, कृपया पुनः प्रयास करें।');
-        setStatusText('पुनः फोकस करें...');
+        setStatusText('4 काले कोने बॉक्स में लाएं...');
       } else {
         playSuccessBeep();
+        try {
+          navigator.vibrate?.(70);
+        } catch {
+          // ignore
+        }
         setScanResult(res);
         onScanSaved();
       }
@@ -189,7 +201,7 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
     }
   }, [isScanning, scanResult, quizName, activeExamId, onScanSaved]);
 
-  // Auto-focus & auto-capture polling loop
+  // Fast ZipGrade-style client-side 4-corner & sharpness detector (0 network calls, ~12 FPS)
   useEffect(() => {
     if (!cameraActive || !autoCapture || scanResult || isScanning || !hasAnswerKey) {
       if (loopTimerRef.current) {
@@ -199,26 +211,156 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
       return;
     }
 
-    loopTimerRef.current = setInterval(async () => {
+    if (!previewCanvasRef.current) {
+      previewCanvasRef.current = document.createElement('canvas');
+    }
+
+    const detectCornerMarker = (
+      gray: Uint8Array,
+      w: number,
+      h: number,
+      rx0: number,
+      ry0: number,
+      rx1: number,
+      ry1: number
+    ): boolean => {
+      const xStart = Math.max(2, Math.floor(rx0 * w));
+      const yStart = Math.max(2, Math.floor(ry0 * h));
+      const xEnd = Math.min(w - 3, Math.floor(rx1 * w));
+      const yEnd = Math.min(h - 3, Math.floor(ry1 * h));
+
+      let sum = 0;
+      let cnt = 0;
+      let minVal = 255;
+      for (let y = yStart; y < yEnd; y += 2) {
+        const rowOffset = y * w;
+        for (let x = xStart; x < xEnd; x += 2) {
+          const v = gray[rowOffset + x];
+          sum += v;
+          if (v < minVal) minVal = v;
+          cnt++;
+        }
+      }
+      if (cnt === 0) return false;
+      const mean = sum / cnt;
+      // Threshold halfway between darkest marker pixel and surrounding paper
+      const thresh = Math.min(135, minVal + (mean - minVal) * 0.42);
+      if (mean - minVal < 35) return false;
+
+      let darkCount = 0;
+      let darkSumX = 0;
+      let darkSumY = 0;
+      for (let y = yStart; y < yEnd; y += 2) {
+        const rowOffset = y * w;
+        for (let x = xStart; x < xEnd; x += 2) {
+          if (gray[rowOffset + x] < thresh) {
+            darkCount++;
+            darkSumX += x;
+            darkSumY += y;
+          }
+        }
+      }
+      const ratio = darkCount / cnt;
+      if (ratio < 0.025 || ratio > 0.45) return false;
+
+      // Verify marker is compact around its centroid (square-like, not edge noise)
+      const cx = darkSumX / darkCount;
+      const cy = darkSumY / darkCount;
+      let nearCentroid = 0;
+      const maxR2 = Math.pow(Math.min(xEnd - xStart, yEnd - yStart) * 0.35, 2);
+      for (let y = yStart; y < yEnd; y += 2) {
+        const rowOffset = y * w;
+        for (let x = xStart; x < xEnd; x += 2) {
+          if (gray[rowOffset + x] < thresh) {
+            const dx = x - cx;
+            const dy = y - cy;
+            if (dx * dx + dy * dy <= maxR2) nearCentroid++;
+          }
+        }
+      }
+      return nearCentroid / darkCount >= 0.55;
+    };
+
+    loopTimerRef.current = setInterval(() => {
       if (isCheckingRef.current || isScanning || scanResult) return;
+      if (Date.now() - lastFailAtRef.current < 1200) return;
+
+      const video = videoRef.current;
+      const canvas = previewCanvasRef.current;
+      if (!video || !canvas || video.videoWidth === 0) return;
+
       isCheckingRef.current = true;
       try {
-        const previewBlob = await captureBlob(720);
-        if (!previewBlob) return;
-        const chk = await omrApi.checkCameraFrame(previewBlob);
-        setMarkersReady(chk.markers_found);
-        setSharpness(chk.sharpness);
-        setStatusText(chk.reason);
+        const pw = 240;
+        const ph = 320;
+        if (canvas.width !== pw) canvas.width = pw;
+        if (canvas.height !== ph) canvas.height = ph;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
 
-        if (chk.ready_to_capture) {
-          await performScan();
+        // Crop center 3:4 portrait region matching the ZipGrade viewfinder
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        const targetRatio = 3 / 4;
+        let sx = 0, sy = 0, sw = vw, sh = vh;
+        if (vw / vh > targetRatio) {
+          sw = vh * targetRatio;
+          sx = (vw - sw) / 2;
+        } else {
+          sh = vw / targetRatio;
+          sy = (vh - sh) / 2;
         }
-      } catch {
-        // ignore transient network glitches during live preview
+        ctx.drawImage(video, sx, sy, sw, sh, 0, 0, pw, ph);
+
+        const imgData = ctx.getImageData(0, 0, pw, ph).data;
+        const gray = new Uint8Array(pw * ph);
+        for (let i = 0, j = 0; i < imgData.length; i += 4, j++) {
+          gray[j] = (imgData[i] * 77 + imgData[i + 1] * 150 + imgData[i + 2] * 29) >> 8;
+        }
+
+        // Check 4 corner boxes
+        const tl = detectCornerMarker(gray, pw, ph, 0.02, 0.02, 0.28, 0.25);
+        const tr = detectCornerMarker(gray, pw, ph, 0.72, 0.02, 0.98, 0.25);
+        const bl = detectCornerMarker(gray, pw, ph, 0.02, 0.75, 0.28, 0.98);
+        const br = detectCornerMarker(gray, pw, ph, 0.72, 0.75, 0.98, 0.98);
+        setCornerHits([tl, tr, bl, br]);
+
+        // Measure center sharpness (gradient energy)
+        let gradSum = 0;
+        let gradCnt = 0;
+        for (let y = Math.floor(ph * 0.25); y < Math.floor(ph * 0.75); y += 3) {
+          const row = y * pw;
+          for (let x = Math.floor(pw * 0.2); x < Math.floor(pw * 0.8); x += 3) {
+            gradSum += Math.abs(gray[row + x] - gray[row + x + 1]) + Math.abs(gray[row + x] - gray[row + pw + x]);
+            gradCnt++;
+          }
+        }
+        const sharp = gradCnt ? Math.round((gradSum / gradCnt) * 10) : 0;
+        setSharpness(sharp);
+
+        const allFour = tl && tr && bl && br;
+        setMarkersReady(allFour);
+
+        if (allFour && sharp >= 60) {
+          stableCountRef.current += 1;
+          setStatusText('लॉक हो गया! स्कैन हो रहा है...');
+          if (stableCountRef.current >= 2) {
+            stableCountRef.current = 0;
+            performScan();
+          }
+        } else {
+          stableCountRef.current = 0;
+          const foundCount = [tl, tr, bl, br].filter(Boolean).length;
+          setStatusText(
+            foundCount === 4
+              ? 'थोड़ा स्थिर रखें (Focusing)...'
+              : `4 काले कोने बॉक्स में लाएं (${foundCount}/4)`
+          );
+        }
       } finally {
         isCheckingRef.current = false;
       }
-    }, 550);
+    }, 85);
 
     return () => {
       if (loopTimerRef.current) {
@@ -444,12 +586,14 @@ export const MobileCameraScanner: React.FC<MobileCameraScannerProps> = ({
                 className="w-full h-full object-cover"
               />
 
-              {/* 4 Corner Alignment Guides */}
-              <div className="absolute inset-5 sm:inset-8 pointer-events-none">
-                <div className={`absolute top-0 left-0 w-9 h-9 border-t-4 border-l-4 rounded-tl-lg transition-colors ${markersReady ? 'border-emerald-400' : 'border-amber-400'}`} />
-                <div className={`absolute top-0 right-0 w-9 h-9 border-t-4 border-r-4 rounded-tr-lg transition-colors ${markersReady ? 'border-emerald-400' : 'border-amber-400'}`} />
-                <div className={`absolute bottom-0 left-0 w-9 h-9 border-b-4 border-l-4 rounded-bl-lg transition-colors ${markersReady ? 'border-emerald-400' : 'border-amber-400'}`} />
-                <div className={`absolute bottom-0 right-0 w-9 h-9 border-b-4 border-r-4 rounded-br-lg transition-colors ${markersReady ? 'border-emerald-400' : 'border-amber-400'}`} />
+              {/* ZipGrade 3:4 Portrait Viewfinder Frame + 4 Individual Corner Target Boxes */}
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-3 sm:p-6">
+                <div className="relative w-full max-w-[420px] aspect-[3/4] border border-white/20 rounded-2xl">
+                  <div className={`absolute top-2 left-2 w-11 h-11 border-4 rounded-lg transition-colors ${cornerHits[0] ? 'border-emerald-400 bg-emerald-400/20 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : 'border-amber-400/90'}`} />
+                  <div className={`absolute top-2 right-2 w-11 h-11 border-4 rounded-lg transition-colors ${cornerHits[1] ? 'border-emerald-400 bg-emerald-400/20 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : 'border-amber-400/90'}`} />
+                  <div className={`absolute bottom-2 left-2 w-11 h-11 border-4 rounded-lg transition-colors ${cornerHits[2] ? 'border-emerald-400 bg-emerald-400/20 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : 'border-amber-400/90'}`} />
+                  <div className={`absolute bottom-2 right-2 w-11 h-11 border-4 rounded-lg transition-colors ${cornerHits[3] ? 'border-emerald-400 bg-emerald-400/20 shadow-[0_0_12px_rgba(52,211,153,0.8)]' : 'border-amber-400/90'}`} />
+                </div>
               </div>
 
               {/* Top Status Pill */}

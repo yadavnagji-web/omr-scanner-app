@@ -58,7 +58,8 @@ def process_omr_sheet(
     page_num: int = 0,
     manual_corners: Optional[List[List[float]]] = None,
     custom_thresholds: Optional[Dict[str, float]] = None,
-    output_dir: Optional[str] = None
+    output_dir: Optional[str] = None,
+    fast_mode: bool = False
 ) -> Dict[str, Any]:
     """
     Main OMR recognition pipeline for a single page/sheet.
@@ -105,8 +106,7 @@ def process_omr_sheet(
 
     gray_warped = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
 
-    # 1. Read Student ID (Printed Roll No OCR / QR first, then Bubble ID fallback)
-    printed_roll = detect_printed_roll_no(warped, PADDING, GRID_WIDTH, GRID_HEIGHT)
+    # 1. Read Student ID (Bubble ID first in <2ms; Printed Roll No OCR / QR if bubble ID empty)
     student_id_coords = template["studentId"]
     id_result = read_student_id(
         gray_warped,
@@ -117,9 +117,13 @@ def process_omr_sheet(
         empty_thresh,
         filled_thresh
     )
-    final_student_id = printed_roll["roll_no"] if printed_roll.get("roll_no") else id_result["student_id"]
-    final_id_conf = printed_roll["confidence"] if printed_roll.get("roll_no") else id_result["confidence"]
-    id_method = printed_roll["method"] if printed_roll.get("roll_no") else "BUBBLE_ID"
+    if fast_mode and id_result.get("student_id"):
+        printed_roll = {"roll_no": "", "method": "BUBBLE_ID", "raw_text": "", "confidence": id_result["confidence"]}
+    else:
+        printed_roll = detect_printed_roll_no(warped, PADDING, GRID_WIDTH, GRID_HEIGHT)
+    final_student_id = id_result["student_id"] if (fast_mode and id_result.get("student_id")) else (printed_roll["roll_no"] if printed_roll.get("roll_no") else id_result["student_id"])
+    final_id_conf = id_result["confidence"] if (fast_mode and id_result.get("student_id")) else (printed_roll["confidence"] if printed_roll.get("roll_no") else id_result["confidence"])
+    id_method = "BUBBLE_ID" if (fast_mode and id_result.get("student_id")) else (printed_roll["method"] if printed_roll.get("roll_no") else "BUBBLE_ID")
 
     # 2. Read Key column (if marked on sheet)
     key_coords = template.get("keyField", {})
@@ -183,8 +187,8 @@ def process_omr_sheet(
         else:
             valid_count += 1
 
-    # 4. Optional OCR for headers
-    header_fields = run_header_ocr(warped, template.get("headerFields", {}))
+    # 4. Optional OCR for headers (skip in fast live-camera mode to keep <300ms latency)
+    header_fields = {"name": "", "class": "", "quiz": ""} if fast_mode else run_header_ocr(warped, template.get("headerFields", {}))
 
     overall_status = "SUCCESS"
     if needs_review_count > 0:
