@@ -15,7 +15,8 @@ import {
   Trash2,
   X,
   FileText,
-  LogOut
+  LogOut,
+  Smartphone
 } from 'lucide-react';
 import type { AnalyticsData, ScanResult } from '../types/omr';
 import { translations, type Language } from '../utils/translations';
@@ -223,6 +224,16 @@ export const Dashboard: React.FC<DashboardProps> = ({
               <FileText className="w-4 h-4 text-slate-950" />
               <span>{omrDownloading ? 'Downloading...' : 'Practice OMR Sheet (PDF)'}</span>
             </button>
+
+            <a
+              href="/EduScan-Pro.apk"
+              download="EduScan-Pro.apk"
+              className="inline-flex items-center space-x-2 px-4 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white font-black text-xs sm:text-sm shadow-md shadow-violet-500/30 transition transform hover:-translate-y-0.5"
+              title="Download EduScan Pro Android App (APK) for Mobile OMR Scanning"
+            >
+              <Smartphone className="w-4 h-4 text-white" />
+              <span>EduScan Pro App (APK)</span>
+            </a>
 
             <button
               onClick={handleExportExcel}
