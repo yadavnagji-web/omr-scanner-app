@@ -3,6 +3,8 @@
  * Supports pywebview desktop API, backend native Save As Dialog, and browser file pickers.
  */
 
+import { getAuthHeaders } from '../services/omrApi';
+
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -23,7 +25,7 @@ export async function downloadExportFile(url: string, defaultFilename: string): 
     // 1. Try Pywebview Desktop API (Native Windows SaveFileDialog)
     if ((window as any).pywebview?.api?.save_file_dialog) {
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, { headers: { ...getAuthHeaders() } });
         if (!res.ok) throw new Error(`HTTP error ${res.status}`);
         const blob = await res.blob();
         const base64 = await blobToBase64(blob);
@@ -45,7 +47,7 @@ export async function downloadExportFile(url: string, defaultFilename: string): 
     try {
       const backendRes = await fetch('/api/export/save-dialog', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
         body: JSON.stringify({ type: fileType })
       });
       if (backendRes.ok) {
@@ -63,7 +65,7 @@ export async function downloadExportFile(url: string, defaultFilename: string): 
     }
 
     // 3. Browser Native SaveFilePicker (Chrome/Edge/WebView2)
-    const res = await fetch(url);
+    const res = await fetch(url, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error(`Server returned HTTP ${res.status}`);
     const blob = await res.blob();
     const extension = defaultFilename.split('.').pop()?.toLowerCase() || '';

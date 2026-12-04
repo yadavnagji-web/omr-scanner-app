@@ -33,6 +33,7 @@ export const omrApi = {
     formData.append('file', file);
     const res = await fetch(`${API_BASE}/upload`, {
       method: 'POST',
+      headers: { ...getAuthHeaders() },
       body: formData,
     });
     if (!res.ok) {
@@ -52,7 +53,7 @@ export const omrApi = {
   ): Promise<any> {
     const res = await fetch(`${API_BASE}/process-page`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         batch_id: batchId,
         page_number: pageNumber,
@@ -72,7 +73,7 @@ export const omrApi = {
   async startBulkProcess(batchId: string, studentClass?: string, quizName?: string, examId: number = 1): Promise<any> {
     const res = await fetch(`${API_BASE}/process`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         batch_id: batchId,
         student_class: studentClass,
@@ -85,7 +86,7 @@ export const omrApi = {
   },
 
   async getBatchProgress(batchId: string): Promise<Batch> {
-    const res = await fetch(`${API_BASE}/batches/${batchId}/progress`);
+    const res = await fetch(`${API_BASE}/batches/${batchId}/progress`, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to fetch batch progress');
     return res.json();
   },
@@ -97,13 +98,13 @@ export const omrApi = {
     if (params?.search) query.append('search', params.search);
     if (params?.exam_id !== undefined) query.append('exam_id', String(params.exam_id));
 
-    const res = await fetch(`${API_BASE}/results?${query.toString()}`);
+    const res = await fetch(`${API_BASE}/results?${query.toString()}`, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to load results');
     return res.json();
   },
 
   async getResultById(id: number): Promise<ScanResult> {
-    const res = await fetch(`${API_BASE}/results/${id}`);
+    const res = await fetch(`${API_BASE}/results/${id}`, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to load student result');
     return res.json();
   },
@@ -115,7 +116,7 @@ export const omrApi = {
   ): Promise<any> {
     const res = await fetch(`${API_BASE}/results/${id}`, {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         corrections,
         ...studentDetails,
@@ -126,13 +127,13 @@ export const omrApi = {
   },
 
   async deleteResult(id: number): Promise<any> {
-    const res = await fetch(`${API_BASE}/results/${id}`, { method: 'DELETE' });
+    const res = await fetch(`${API_BASE}/results/${id}`, { method: 'DELETE', headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to delete result');
     return res.json();
   },
 
   async clearAllResults(): Promise<any> {
-    const res = await fetch(`${API_BASE}/results`, { method: 'DELETE' });
+    const res = await fetch(`${API_BASE}/results`, { method: 'DELETE', headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to clear results');
     return res.json();
   },
@@ -175,7 +176,7 @@ export const omrApi = {
   },
 
   async getAnswerKey(examId: number = 1): Promise<{ exam_id: number; answer_key: Record<string, string>; total_set: number }> {
-    const res = await fetch(`${API_BASE}/answer-key?exam_id=${examId}`);
+    const res = await fetch(`${API_BASE}/answer-key?exam_id=${examId}`, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to load answer key');
     return res.json();
   },
@@ -183,7 +184,7 @@ export const omrApi = {
   async saveAnswerKey(answers: Record<string, string>, examId: number = 1): Promise<any> {
     const res = await fetch(`${API_BASE}/answer-key?exam_id=${examId}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({ answers, exam_id: examId }),
     });
     if (!res.ok) throw new Error('Failed to save answer key');
@@ -191,7 +192,7 @@ export const omrApi = {
   },
 
   async clearAnswerKey(examId: number = 1): Promise<any> {
-    const res = await fetch(`${API_BASE}/answer-key/clear?exam_id=${examId}`, { method: 'POST' });
+    const res = await fetch(`${API_BASE}/answer-key/clear?exam_id=${examId}`, { method: 'POST', headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to clear key');
     return res.json();
   },
@@ -201,6 +202,7 @@ export const omrApi = {
     formData.append('file', file);
     const res = await fetch(`${API_BASE}/answer-key/import-csv?exam_id=${examId}`, {
       method: 'POST',
+      headers: { ...getAuthHeaders() },
       body: formData,
     });
     if (!res.ok) {
@@ -215,6 +217,7 @@ export const omrApi = {
     formData.append('file', file);
     const res = await fetch(`${API_BASE}/answer-key/upload-sheet?exam_id=${examId}`, {
       method: 'POST',
+      headers: { ...getAuthHeaders() },
       body: formData,
     });
     if (!res.ok) {
@@ -225,7 +228,7 @@ export const omrApi = {
   },
 
   async getSettings(): Promise<SettingsData> {
-    const res = await fetch(`${API_BASE}/settings`);
+    const res = await fetch(`${API_BASE}/settings`, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to fetch settings');
     return res.json();
   },
@@ -233,7 +236,7 @@ export const omrApi = {
   async saveSettings(settings: SettingsData): Promise<any> {
     const res = await fetch(`${API_BASE}/settings`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({
         marks_correct: settings.marks_correct,
         negative_marks: settings.negative_marks,
@@ -251,7 +254,7 @@ export const omrApi = {
 
   async getAnalytics(examId?: number): Promise<AnalyticsData> {
     const query = examId !== undefined ? `?exam_id=${examId}` : '';
-    const res = await fetch(`${API_BASE}/analytics${query}`);
+    const res = await fetch(`${API_BASE}/analytics${query}`, { headers: { ...getAuthHeaders() } });
     if (!res.ok) throw new Error('Failed to load analytics');
     return res.json();
   },
@@ -259,7 +262,7 @@ export const omrApi = {
   async generateTestData(mode: 'single_sheet' | 'bulk_pdf', count: number = 10, testType: string = 'normal'): Promise<any> {
     const res = await fetch(`${API_BASE}/test/generate`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
       body: JSON.stringify({ mode, student_count: count, test_type: testType }),
     });
     if (!res.ok) throw new Error('Failed to generate test data');

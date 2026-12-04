@@ -25,6 +25,7 @@ from database.db import (
     get_db_connection,
     get_default_exam,
     get_exam_by_id,
+    resolve_exam_for_owner,
     get_classes_for_owner,
     create_class_for_owner,
     delete_class_for_owner,
@@ -107,8 +108,9 @@ BATCH_PROGRESS: Dict[str, Dict[str, Any]] = {}
 # -------------------------------------------------------------
 # HELPER FUNCTIONS
 # -------------------------------------------------------------
-def get_current_settings():
-    exam = get_default_exam() or {}
+def get_current_settings(owner_email: Optional[str] = None):
+    clean_email = (owner_email or "").strip().lower()
+    exam = get_default_exam(clean_email) or {}
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT key, value FROM settings")
@@ -121,10 +123,14 @@ def get_current_settings():
         "ambiguousThreshold": 0.28,
         "confidenceThreshold": 70.0
     }
-    for row in settings_rows:
-        if row["key"] in thresholds:
+    raw_map = {row["key"]: row["value"] for row in settings_rows}
+    for k in list(thresholds.keys()):
+        val = raw_map.get(f"{clean_email}::{k}") if clean_email else None
+        if val is None:
+            val = raw_map.get(k)
+        if val is not None:
             try:
-                thresholds[row["key"]] = float(row["value"])
+                thresholds[k] = float(val)
             except ValueError:
                 pass
                 
@@ -162,8 +168,9 @@ def get_template_info():
     }
 
 @app.post("/api/upload")
-async def upload_file(file: UploadFile = File(...)):
+async def upload_file(file: UploadFile = File(...), user: Dict[str, Any] = Depends(require_user)):
     """Uploads single PDF, bulk PDF, or image file and registers batch."""
+    owner_email = user["email"]
     allowed_exts = (".pdf", ".jpg", ".jpeg", ".png")
     ext = os.path.splitext(file.filename.lower())[1]
     if ext not in allowed_exts:
@@ -190,9 +197,9 @@ async def upload_file(file: UploadFile = File(...)):
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
-    INSERT INTO batches (id, filename, file_path, total_pages, processed_pages, successful, needs_review, failed, status)
-    VALUES (?, ?, ?, ?, 0, 0, 0, 0, 'PENDING')
-    """, (batch_id, file.filename, saved_path, total_pages))
+    INSERT INTO batches (id, filename, file_path, total_pages, processed_pages, successful, needs_review, failed, status, owner_email)
+    VALUES (?, ?, ?, ?, 0, 0, 0, 0, 'PENDING', ?)
+    """, (batch_id, file.filename, saved_path, total_pages, owner_email))
     conn.commit()
     conn.close()
     
@@ -223,11 +230,15 @@ class ProcessPageRequest(BaseModel):
     exam_id: int = 1
 
 @app.post("/api/process-page")
-def process_single_page(req: ProcessPageRequest):
+def process_single_page(req: ProcessPageRequest, user: Dict[str, Any] = Depends(require_user)):
     """Processes one specific page of a batch."""
+    owner_email = user["email"]
+    sheet_id = user.get("sheet_id") or DEFAULT_SHEET_ID
+    apps_script_url = user.get("apps_script_url") or ""
+
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM batches WHERE id = ?", (req.batch_id,))
+    cursor.execute("SELECT * FROM batches WHERE id = ? AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (req.batch_id, ADMIN_EMAIL, owner_email))
     batch = cursor.fetchone()
     conn.close()
     
@@ -236,13 +247,13 @@ def process_single_page(req: ProcessPageRequest):
         
     file_path = batch["file_path"]
     page_idx = max(0, req.page_number - 1)
-    exam_id = req.exam_id or 1
-    exam = get_exam_by_id(exam_id)
+    exam = resolve_exam_for_owner(req.exam_id, owner_email)
+    exam_id = exam["id"]
     
-    settings = get_current_settings()
+    settings = get_current_settings(owner_email)
     if exam:
         settings["total_questions"] = exam.get("total_questions", settings["total_questions"])
-        settings["marks_correct"] = exam.get("marks_per_right", settings["marks_correct"])
+        settings["marks_correct"] = exam.get("marks_correct", exam.get("marks_per_right", settings["marks_correct"]))
         settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
         settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
     answer_key = get_answer_key(exam_id)
@@ -295,7 +306,7 @@ def process_single_page(req: ProcessPageRequest):
         overlay_rel_path = f"/uploads/overlays/{overlay_fname}"
         
         student_id = res["student_id"] or f"STU-{req.page_number:03d}"
-        sheet_stu = get_student_by_roll(student_id, auto_sync=True) if res["student_id"] else None
+        sheet_stu = get_student_by_roll(student_id, auto_sync=True, sheet_id=sheet_id, owner_email=owner_email) if res["student_id"] else None
         header_name = (sheet_stu.get("name") if sheet_stu else None) or res["header_fields"].get("name") or f"Student {req.page_number}"
         header_class = (sheet_stu.get("level") if sheet_stu else None) or req.student_class or res["header_fields"].get("class") or "Default"
         quiz_name = req.quiz_name or res["header_fields"].get("quiz") or "Exam"
@@ -308,7 +319,10 @@ def process_single_page(req: ProcessPageRequest):
                 correct=score_data["correct"],
                 wrong=score_data["wrong"],
                 percentage=score_data["percentage"],
-                total_marks=score_data["total_marks"]
+                total_marks=score_data["total_marks"],
+                sheet_id=sheet_id,
+                owner_email=owner_email,
+                apps_script_url=apps_script_url
             )
         
         # Save scan result to DB
@@ -319,8 +333,8 @@ def process_single_page(req: ProcessPageRequest):
             batch_id, page_number, student_id, student_name, student_class, quiz_name,
             raw_image_path, aligned_image_path, total_questions, attempted, correct,
             wrong, blank, multiple, score, percentage, passed, status, error_message,
-            detected_answers, confidences, manual_corrections, exam_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            detected_answers, confidences, manual_corrections, exam_id, owner_email
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             req.batch_id,
             req.page_number,
@@ -344,7 +358,8 @@ def process_single_page(req: ProcessPageRequest):
             json.dumps(res["detected_answers"]),
             json.dumps(res["confidences"]),
             json.dumps({}),
-            exam_id
+            exam_id,
+            owner_email
         ))
         res_id = c.lastrowid
         conn.commit()
@@ -389,7 +404,15 @@ def process_single_page(req: ProcessPageRequest):
             "raw_image_url": raw_rel_path
         }
 
-def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None, quiz_name: Optional[str] = None, exam_id: int = 1):
+def run_bulk_processing_task(
+    batch_id: str,
+    student_class: Optional[str] = None,
+    quiz_name: Optional[str] = None,
+    exam_id: int = 1,
+    owner_email: str = ADMIN_EMAIL,
+    sheet_id: Optional[str] = None,
+    apps_script_url: str = ""
+):
     """Background task for processing multi-page documents without blocking."""
     conn = get_db_connection()
     cursor = conn.cursor()
@@ -402,11 +425,12 @@ def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None,
         
     file_path = batch["file_path"]
     total_pages = batch["total_pages"]
-    exam = get_exam_by_id(exam_id)
-    settings = get_current_settings()
+    exam = resolve_exam_for_owner(exam_id, owner_email)
+    exam_id = exam["id"]
+    settings = get_current_settings(owner_email)
     if exam:
         settings["total_questions"] = exam.get("total_questions", settings["total_questions"])
-        settings["marks_correct"] = exam.get("marks_per_right", settings["marks_correct"])
+        settings["marks_correct"] = exam.get("marks_correct", exam.get("marks_per_right", settings["marks_correct"]))
         settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
         settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
     answer_key = get_answer_key(exam_id)
@@ -457,7 +481,7 @@ def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None,
                 overlay_rel = f"/uploads/overlays/{overlay_fname}"
                 
                 student_id = res["student_id"] or f"STU-{page_num:03d}"
-                sheet_stu = get_student_by_roll(student_id, auto_sync=False) if res["student_id"] else None
+                sheet_stu = get_student_by_roll(student_id, auto_sync=False, sheet_id=sheet_id or DEFAULT_SHEET_ID, owner_email=owner_email) if res["student_id"] else None
                 st_name = (sheet_stu.get("name") if sheet_stu else None) or res["header_fields"].get("name") or f"Student {page_num}"
                 st_class = (sheet_stu.get("level") if sheet_stu else None) or student_class or res["header_fields"].get("class") or "-"
                 quiz = quiz_name or res["header_fields"].get("quiz") or "Exam"
@@ -469,7 +493,10 @@ def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None,
                         correct=score_data["correct"],
                         wrong=score_data["wrong"],
                         percentage=score_data["percentage"],
-                        total_marks=score_data["total_marks"]
+                        total_marks=score_data["total_marks"],
+                        sheet_id=sheet_id or DEFAULT_SHEET_ID,
+                        owner_email=owner_email,
+                        apps_script_url=apps_script_url
                     )
                 
                 conn = get_db_connection()
@@ -479,8 +506,8 @@ def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None,
                     batch_id, page_number, student_id, student_name, student_class, quiz_name,
                     raw_image_path, aligned_image_path, total_questions, attempted, correct,
                     wrong, blank, multiple, score, percentage, passed, status, error_message,
-                    detected_answers, confidences, manual_corrections
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    detected_answers, confidences, manual_corrections, exam_id, owner_email
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     batch_id, page_num, student_id, st_name, st_class, quiz,
                     overlay_rel, aligned_rel, settings["total_questions"],
@@ -488,7 +515,7 @@ def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None,
                     score_data["blank"], score_data["multiple"], score_data["score"],
                     score_data["percentage"], 1 if score_data["passed"] else 0,
                     res["status"], None, json.dumps(res["detected_answers"]),
-                    json.dumps(res["confidences"]), json.dumps({})
+                    json.dumps(res["confidences"]), json.dumps({}), exam_id, owner_email
                 ))
                 conn.commit()
                 conn.close()
@@ -503,9 +530,9 @@ def run_bulk_processing_task(batch_id: str, student_class: Optional[str] = None,
                 c = conn.cursor()
                 c.execute("""
                 INSERT INTO scan_results (
-                    batch_id, page_number, student_id, status, error_message
-                ) VALUES (?, ?, ?, 'FAILED', ?)
-                """, (batch_id, page_num, f"STU-{page_num:03d}", res.get("error", "Alignment failed")))
+                    batch_id, page_number, student_id, status, error_message, exam_id, owner_email
+                ) VALUES (?, ?, ?, 'FAILED', ?, ?, ?)
+                """, (batch_id, page_num, f"STU-{page_num:03d}", res.get("error", "Alignment failed"), exam_id, owner_email))
                 conn.commit()
                 conn.close()
         except Exception as e:
@@ -539,18 +566,20 @@ class BulkProcessRequest(BaseModel):
     exam_id: int = 1
 
 @app.post("/api/process")
-def start_bulk_process(req: BulkProcessRequest, bg_tasks: BackgroundTasks):
+def start_bulk_process(req: BulkProcessRequest, bg_tasks: BackgroundTasks, user: Dict[str, Any] = Depends(require_user)):
     """Starts asynchronous background scan of all pages in the uploaded PDF."""
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM batches WHERE id = ?", (req.batch_id,))
+    cursor.execute("SELECT * FROM batches WHERE id = ? AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (req.batch_id, ADMIN_EMAIL, owner_email))
     batch = cursor.fetchone()
     conn.close()
     
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
         
-    exam_id = req.exam_id or 1
+    exam = resolve_exam_for_owner(req.exam_id, owner_email)
+    exam_id = exam["id"]
     answer_key = get_answer_key(exam_id)
     if not answer_key or len(answer_key) == 0:
         raise HTTPException(
@@ -558,22 +587,31 @@ def start_bulk_process(req: BulkProcessRequest, bg_tasks: BackgroundTasks):
             detail="कृपया पहले Answer Key दर्ज करें! बिना Answer Key के OMR शीट स्कैन नहीं की जा सकती।"
         )
         
-    bg_tasks.add_task(run_bulk_processing_task, req.batch_id, req.student_class, req.quiz_name, exam_id)
+    bg_tasks.add_task(
+        run_bulk_processing_task,
+        req.batch_id,
+        req.student_class,
+        req.quiz_name,
+        exam_id,
+        owner_email,
+        user.get("sheet_id") or DEFAULT_SHEET_ID,
+        user.get("apps_script_url") or ""
+    )
     return {"message": "Bulk scan started in background", "batch_id": req.batch_id}
 
 @app.get("/api/batches/{batch_id}/progress")
-def get_batch_progress(batch_id: str):
-    if batch_id in BATCH_PROGRESS:
-        return BATCH_PROGRESS[batch_id]
-        
+def get_batch_progress(batch_id: str, user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM batches WHERE id = ?", (batch_id,))
+    cursor.execute("SELECT * FROM batches WHERE id = ? AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (batch_id, ADMIN_EMAIL, owner_email))
     batch = cursor.fetchone()
     conn.close()
     
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
+    if batch_id in BATCH_PROGRESS:
+        return BATCH_PROGRESS[batch_id]
         
     return dict(batch)
 
@@ -582,14 +620,16 @@ def list_results(
     batch_id: Optional[str] = None,
     status: Optional[str] = None,
     search: Optional[str] = None,
-    exam_id: Optional[int] = None
+    exam_id: Optional[int] = None,
+    user: Dict[str, Any] = Depends(require_user)
 ):
-    """Retrieves scanned student results with filtering and search."""
+    """Retrieves scanned student results with filtering and search for the authenticated user."""
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
     
-    query = "SELECT * FROM scan_results WHERE 1=1"
-    params = []
+    query = "SELECT * FROM scan_results WHERE LOWER(COALESCE(owner_email, ?)) = LOWER(?)"
+    params: List[Any] = [ADMIN_EMAIL, owner_email]
     
     if batch_id:
         query += " AND batch_id = ?"
@@ -598,8 +638,9 @@ def list_results(
         query += " AND status = ?"
         params.append(status)
     if exam_id is not None:
-        query += " AND COALESCE(exam_id, 1) = ?"
-        params.append(exam_id)
+        resolved_exam = resolve_exam_for_owner(exam_id, owner_email)
+        query += " AND COALESCE(exam_id, ?) = ?"
+        params.extend([resolved_exam["id"], resolved_exam["id"]])
     if search:
         query += " AND (student_id LIKE ? OR student_name LIKE ? OR student_class LIKE ?)"
         term = f"%{search}%"
@@ -633,10 +674,11 @@ def list_results(
     return results
 
 @app.get("/api/results/{result_id}")
-def get_single_result(result_id: int):
+def get_single_result(result_id: int, user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM scan_results WHERE id = ?", (result_id,))
+    cursor.execute("SELECT * FROM scan_results WHERE id = ? AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (result_id, ADMIN_EMAIL, owner_email))
     row = cursor.fetchone()
     conn.close()
     
@@ -651,8 +693,14 @@ def get_single_result(result_id: int):
     if d.get("manual_corrections"):
         d["manual_corrections"] = json.loads(d["manual_corrections"])
         
-    answer_key = get_answer_key(1)
-    settings = get_current_settings()
+    exam = resolve_exam_for_owner(d.get("exam_id"), owner_email)
+    answer_key = get_answer_key(exam["id"])
+    settings = get_current_settings(owner_email)
+    if exam:
+        settings["marks_correct"] = exam.get("marks_correct", settings["marks_correct"])
+        settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
+        settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
+        settings["total_questions"] = exam.get("total_questions", settings["total_questions"])
     
     score_data = calculate_score(
         detected_answers=d.get("detected_answers", {}),
@@ -673,14 +721,15 @@ class ManualCorrectionRequest(BaseModel):
     student_class: Optional[str] = None
 
 @app.put("/api/results/{result_id}")
-def update_result_manual_correction(result_id: int, req: ManualCorrectionRequest):
+def update_result_manual_correction(result_id: int, req: ManualCorrectionRequest, user: Dict[str, Any] = Depends(require_user)):
     """
     Allows teacher to manually override detected bubble answers.
     Automatically recalculates score, percentage, and updates DB.
     """
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM scan_results WHERE id = ?", (result_id,))
+    cursor.execute("SELECT * FROM scan_results WHERE id = ? AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (result_id, ADMIN_EMAIL, owner_email))
     row = cursor.fetchone()
     
     if not row:
@@ -699,8 +748,14 @@ def update_result_manual_correction(result_id: int, req: ManualCorrectionRequest
     student_name = req.student_name or row["student_name"]
     student_class = req.student_class or row["student_class"]
     
-    settings = get_current_settings()
-    answer_key = get_answer_key(1)
+    exam = resolve_exam_for_owner(row["exam_id"], owner_email)
+    settings = get_current_settings(owner_email)
+    if exam:
+        settings["marks_correct"] = exam.get("marks_correct", settings["marks_correct"])
+        settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
+        settings["pass_percentage"] = exam.get("pass_percentage", settings["pass_percentage"])
+        settings["total_questions"] = exam.get("total_questions", settings["total_questions"])
+    answer_key = get_answer_key(exam["id"])
     
     # Recalculate score
     score_data = calculate_score(
@@ -738,23 +793,27 @@ def update_result_manual_correction(result_id: int, req: ManualCorrectionRequest
     }
 
 @app.delete("/api/results/{result_id}")
-def delete_result(result_id: int):
+def delete_result(result_id: int, user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM scan_results WHERE id = ?", (result_id,))
+    cursor.execute("DELETE FROM scan_results WHERE id = ? AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (result_id, ADMIN_EMAIL, owner_email))
     conn.commit()
     conn.close()
     return {"success": True, "message": "Result deleted"}
 
 @app.delete("/api/results")
-def clear_all_results():
+def clear_all_results(user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("DELETE FROM scan_results")
-    cursor.execute("DELETE FROM batches")
+    cursor.execute("DELETE FROM scan_results WHERE LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (ADMIN_EMAIL, owner_email))
+    cursor.execute("SELECT id FROM batches WHERE LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (ADMIN_EMAIL, owner_email))
+    for b in cursor.fetchall():
+        BATCH_PROGRESS.pop(b["id"], None)
+    cursor.execute("DELETE FROM batches WHERE LOWER(COALESCE(owner_email, ?)) = LOWER(?)", (ADMIN_EMAIL, owner_email))
     conn.commit()
     conn.close()
-    BATCH_PROGRESS.clear()
     return {"success": True, "message": "All results and batches cleared"}
 
 # -------------------------------------------------------------
@@ -805,22 +864,25 @@ def api_delete_class(class_id: int, user: Dict[str, Any] = Depends(require_user)
 
 
 @app.get("/api/answer-key")
-def get_current_answer_key(exam_id: int = 1):
-    key = get_answer_key(exam_id)
-    return {"exam_id": exam_id, "answer_key": key, "total_set": len(key)}
+def get_current_answer_key(exam_id: int = 1, user: Dict[str, Any] = Depends(require_user)):
+    exam = resolve_exam_for_owner(exam_id, user["email"])
+    eid = exam["id"]
+    key = get_answer_key(eid)
+    return {"exam_id": eid, "answer_key": key, "total_set": len(key)}
 
 class AnswerKeyPayload(BaseModel):
     answers: Dict[str, str] # {"1": "A", "2": "C", ...}
     exam_id: int = 1
 
 @app.post("/api/answer-key")
-def update_answer_key(payload: AnswerKeyPayload):
-    eid = payload.exam_id or 1
+def update_answer_key(payload: AnswerKeyPayload, user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
+    exam = resolve_exam_for_owner(payload.exam_id, owner_email)
+    eid = exam["id"]
     save_answer_key(payload.answers, exam_id=eid)
     
-    # Recalculate scores for all scanned results in DB for this exam_id
-    exam = get_exam_by_id(eid)
-    settings = get_current_settings()
+    # Recalculate scores for all scanned results in DB for this owner & exam_id
+    settings = get_current_settings(owner_email)
     if exam:
         settings["marks_correct"] = exam.get("marks_correct", settings["marks_correct"])
         settings["negative_marks"] = exam.get("negative_marks", settings["negative_marks"])
@@ -831,7 +893,10 @@ def update_answer_key(payload: AnswerKeyPayload):
     
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, detected_answers FROM scan_results WHERE detected_answers IS NOT NULL AND (exam_id = ? OR exam_id IS NULL)", (eid,))
+    cursor.execute(
+        "SELECT id, detected_answers FROM scan_results WHERE detected_answers IS NOT NULL AND LOWER(COALESCE(owner_email, ?)) = LOWER(?) AND (exam_id = ? OR exam_id IS NULL)",
+        (ADMIN_EMAIL, owner_email, eid)
+    )
     rows = cursor.fetchall()
     
     for r in rows:
@@ -864,13 +929,15 @@ def update_answer_key(payload: AnswerKeyPayload):
     return {"success": True, "exam_id": eid, "total_set": len(updated_key), "message": "Answer key saved and all scores updated!"}
 
 @app.post("/api/answer-key/clear")
-def clear_key(exam_id: int = 1):
-    clear_answer_key(exam_id)
+def clear_key(exam_id: int = 1, user: Dict[str, Any] = Depends(require_user)):
+    exam = resolve_exam_for_owner(exam_id, user["email"])
+    clear_answer_key(exam["id"])
     return {"success": True, "message": "Answer key cleared"}
 
 @app.post("/api/answer-key/import-csv")
-async def import_answer_key_csv(file: UploadFile = File(...), exam_id: int = 1):
+async def import_answer_key_csv(file: UploadFile = File(...), exam_id: int = 1, user: Dict[str, Any] = Depends(require_user)):
     """Imports answer key from CSV (Question,Answer)."""
+    exam = resolve_exam_for_owner(exam_id, user["email"])
     content = await file.read()
     text = content.decode("utf-8")
     key_dict = {}
@@ -886,13 +953,15 @@ async def import_answer_key_csv(file: UploadFile = File(...), exam_id: int = 1):
     if not key_dict:
         raise HTTPException(status_code=400, detail="No valid answers found in CSV. Expected format: Question,Answer")
         
-    save_answer_key(key_dict, exam_id=exam_id or 1)
+    save_answer_key(key_dict, exam_id=exam["id"])
     return {"success": True, "imported_count": len(key_dict), "answer_key": key_dict}
 
 @app.post("/api/answer-key/upload-sheet")
 @app.post("/api/answer-key/upload-sheet/")
-async def upload_answer_key_sheet(file: UploadFile = File(...), exam_id: int = 1):
+async def upload_answer_key_sheet(file: UploadFile = File(...), exam_id: int = 1, user: Dict[str, Any] = Depends(require_user)):
     """Uploads a master filled OMR sheet (PDF or image) to automatically scan and set the answer key."""
+    owner_email = user["email"]
+    exam = resolve_exam_for_owner(exam_id, owner_email)
     ext = os.path.splitext(file.filename)[1].lower()
     if ext not in [".pdf", ".jpg", ".jpeg", ".png"]:
         raise HTTPException(status_code=400, detail="Only PDF and Image files (JPG, PNG) are supported")
@@ -904,7 +973,7 @@ async def upload_answer_key_sheet(file: UploadFile = File(...), exam_id: int = 1
         content = await file.read()
         f.write(content)
         
-    settings = get_current_settings()
+    settings = get_current_settings(owner_email)
     res = process_omr_sheet(saved_path, page_num=0, custom_thresholds=settings["thresholds"])
     
     if not res.get("success"):
@@ -919,14 +988,17 @@ async def upload_answer_key_sheet(file: UploadFile = File(...), exam_id: int = 1
     if not key_dict:
         raise HTTPException(status_code=400, detail="No marked bubbles found on this OMR sheet.")
         
-    eid = exam_id or 1
+    eid = exam["id"]
     save_answer_key(key_dict, exam_id=eid)
     
-    # Recalculate scores for existing scan results
+    # Recalculate scores for existing scan results belonging to this user and exam
     updated_key = get_answer_key(eid)
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, detected_answers FROM scan_results WHERE detected_answers IS NOT NULL")
+    cursor.execute(
+        "SELECT id, detected_answers FROM scan_results WHERE detected_answers IS NOT NULL AND LOWER(COALESCE(owner_email, ?)) = LOWER(?) AND (exam_id = ? OR exam_id IS NULL)",
+        (ADMIN_EMAIL, owner_email, eid)
+    )
     rows = cursor.fetchall()
     for r in rows:
         try:
@@ -976,25 +1048,27 @@ class SettingsPayload(BaseModel):
     confidence_threshold: float = 70.0
 
 @app.get("/api/settings")
-def get_settings():
-    return get_current_settings()
+def get_settings(user: Dict[str, Any] = Depends(require_user)):
+    return get_current_settings(user["email"])
 
 @app.post("/api/settings")
-def save_settings(payload: SettingsPayload):
+def save_settings(payload: SettingsPayload, user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"].strip().lower()
+    default_exam = resolve_exam_for_owner(None, owner_email)
     conn = get_db_connection()
     cursor = conn.cursor()
     cursor.execute("""
     UPDATE exams SET
         marks_correct = ?, negative_marks = ?, blank_marks = ?, pass_percentage = ?
-    WHERE id = 1
-    """, (payload.marks_correct, payload.negative_marks, payload.blank_marks, payload.pass_percentage))
+    WHERE id = ? AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)
+    """, (payload.marks_correct, payload.negative_marks, payload.blank_marks, payload.pass_percentage, default_exam["id"], ADMIN_EMAIL, owner_email))
     
-    # Save thresholds
+    # Save user-scoped thresholds
     threshold_pairs = [
-        ("emptyThreshold", str(payload.empty_threshold)),
-        ("filledThreshold", str(payload.filled_threshold)),
-        ("ambiguousThreshold", str(payload.ambiguous_threshold)),
-        ("confidenceThreshold", str(payload.confidence_threshold))
+        (f"{owner_email}::emptyThreshold", str(payload.empty_threshold)),
+        (f"{owner_email}::filledThreshold", str(payload.filled_threshold)),
+        (f"{owner_email}::ambiguousThreshold", str(payload.ambiguous_threshold)),
+        (f"{owner_email}::confidenceThreshold", str(payload.confidence_threshold))
     ]
     for k, v in threshold_pairs:
         cursor.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (k, v))
@@ -1008,15 +1082,20 @@ def save_settings(payload: SettingsPayload):
 # -------------------------------------------------------------
 
 @app.get("/api/export/excel")
-def export_excel():
+def export_excel(user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM scan_results WHERE detected_answers IS NOT NULL ORDER BY id ASC")
+    cursor.execute(
+        "SELECT * FROM scan_results WHERE detected_answers IS NOT NULL AND LOWER(COALESCE(owner_email, ?)) = LOWER(?) ORDER BY id ASC",
+        (ADMIN_EMAIL, owner_email)
+    )
     results = [dict(r) for r in cursor.fetchall()]
     conn.close()
     
-    answer_key = get_answer_key(1)
-    excel_stream = generate_results_excel(results, answer_key, total_questions=100)
+    default_exam = resolve_exam_for_owner(None, owner_email)
+    answer_key = get_answer_key(default_exam["id"])
+    excel_stream = generate_results_excel(results, answer_key, total_questions=default_exam.get("total_questions", 100))
     
     return Response(
         content=excel_stream.read(),
@@ -1025,15 +1104,20 @@ def export_excel():
     )
 
 @app.get("/api/export/csv")
-def export_csv():
+def export_csv(user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM scan_results WHERE detected_answers IS NOT NULL ORDER BY id ASC")
+    cursor.execute(
+        "SELECT * FROM scan_results WHERE detected_answers IS NOT NULL AND LOWER(COALESCE(owner_email, ?)) = LOWER(?) ORDER BY id ASC",
+        (ADMIN_EMAIL, owner_email)
+    )
     results = [dict(r) for r in cursor.fetchall()]
     conn.close()
     
-    answer_key = get_answer_key(1)
-    csv_text = generate_results_csv(results, answer_key, total_questions=100)
+    default_exam = resolve_exam_for_owner(None, owner_email)
+    answer_key = get_answer_key(default_exam["id"])
+    csv_text = generate_results_csv(results, answer_key, total_questions=default_exam.get("total_questions", 100))
     
     return Response(
         content=csv_text,
@@ -1045,18 +1129,22 @@ class SaveDialogRequest(BaseModel):
     type: str = "excel" # "excel" or "csv"
 
 @app.post("/api/export/save-dialog")
-def export_save_dialog(req: SaveDialogRequest):
+def export_save_dialog(req: SaveDialogRequest, user: Dict[str, Any] = Depends(require_user)):
     """
     Prompts user with Windows native Save File Dialog and saves file to chosen disk location.
     Returns the full path of the saved file.
     """
+    owner_email = user["email"]
     file_type = req.type.lower()
     default_name = "OMR_Scan_Results.xlsx" if file_type == "excel" else "OMR_Scan_Results.csv"
     ext = ".xlsx" if file_type == "excel" else ".csv"
     
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM scan_results WHERE detected_answers IS NOT NULL ORDER BY id ASC")
+    cursor.execute(
+        "SELECT * FROM scan_results WHERE detected_answers IS NOT NULL AND LOWER(COALESCE(owner_email, ?)) = LOWER(?) ORDER BY id ASC",
+        (ADMIN_EMAIL, owner_email)
+    )
     results = [dict(r) for r in cursor.fetchall()]
     conn.close()
     
@@ -1104,18 +1192,23 @@ def export_save_dialog(req: SaveDialogRequest):
         return {"success": True, "saved_path": chosen_path}
 
 @app.get("/api/export/pdf/{result_id}")
-def export_student_pdf(result_id: int):
+def export_student_pdf(result_id: int, user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
     conn = get_db_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM scan_results WHERE id = ?", (result_id,))
+    cursor.execute(
+        "SELECT * FROM scan_results WHERE id = ? AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)",
+        (result_id, ADMIN_EMAIL, owner_email)
+    )
     row = cursor.fetchone()
     conn.close()
     
     if not row:
         raise HTTPException(status_code=404, detail="Student result not found")
         
-    answer_key = get_answer_key(1)
-    pdf_stream = generate_student_pdf_report(dict(row), answer_key, total_questions=100)
+    exam = resolve_exam_for_owner(row["exam_id"], owner_email)
+    answer_key = get_answer_key(exam["id"])
+    pdf_stream = generate_student_pdf_report(dict(row), answer_key, total_questions=exam.get("total_questions", 100))
     
     sid = row["student_id"] or f"student_{result_id}"
     return Response(
@@ -1129,13 +1222,22 @@ def export_student_pdf(result_id: int):
 # -------------------------------------------------------------
 
 @app.get("/api/analytics")
-def get_analytics(exam_id: Optional[int] = None):
+def get_analytics(exam_id: Optional[int] = None, user: Dict[str, Any] = Depends(require_user)):
+    owner_email = user["email"]
+    exam = resolve_exam_for_owner(exam_id, owner_email)
+    resolved_eid = exam["id"]
     conn = get_db_connection()
     cursor = conn.cursor()
     if exam_id is not None:
-        cursor.execute("SELECT * FROM scan_results WHERE detected_answers IS NOT NULL AND COALESCE(exam_id, 1) = ?", (exam_id,))
+        cursor.execute(
+            "SELECT * FROM scan_results WHERE detected_answers IS NOT NULL AND LOWER(COALESCE(owner_email, ?)) = LOWER(?) AND COALESCE(exam_id, ?) = ?",
+            (ADMIN_EMAIL, owner_email, resolved_eid, resolved_eid)
+        )
     else:
-        cursor.execute("SELECT * FROM scan_results WHERE detected_answers IS NOT NULL")
+        cursor.execute(
+            "SELECT * FROM scan_results WHERE detected_answers IS NOT NULL AND LOWER(COALESCE(owner_email, ?)) = LOWER(?)",
+            (ADMIN_EMAIL, owner_email)
+        )
     rows = [dict(r) for r in cursor.fetchall()]
     conn.close()
     
@@ -1167,7 +1269,7 @@ def get_analytics(exam_id: Optional[int] = None):
     ]
     
     # Question analysis
-    answer_key = get_answer_key(exam_id or 1)
+    answer_key = get_answer_key(resolved_eid)
     q_stats = {}
     for q in range(1, 101):
         q_str = str(q)
@@ -1217,16 +1319,19 @@ class TestGenerateRequest(BaseModel):
     test_type: str = "normal" # "normal", "light_pencil", "pen", "double_marked", "blank", "rotated", "skewed"
 
 @app.post("/api/test/generate")
-def generate_test_data(req: TestGenerateRequest):
+def generate_test_data(req: TestGenerateRequest, user: Dict[str, Any] = Depends(require_user)):
     """
     Programmatically creates realistic synthetic test sheets or multi-page PDF.
     """
-    answer_key = get_answer_key(1)
+    owner_email = user["email"]
+    exam = resolve_exam_for_owner(None, owner_email)
+    eid = exam["id"]
+    answer_key = get_answer_key(eid)
     if not answer_key:
         # Default key
         options = ["A", "B", "C", "D", "E"]
         answer_key = {str(q): options[(q * 7 + 3) % 5] for q in range(1, 101)}
-        save_answer_key(answer_key, 1)
+        save_answer_key(answer_key, eid)
 
     if req.mode == "bulk_pdf":
         bulk_path = os.path.join(UPLOADS_DIR, f"bulk_test_{req.student_count}_students.pdf")
@@ -1237,9 +1342,9 @@ def generate_test_data(req: TestGenerateRequest):
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT INTO batches (id, filename, file_path, total_pages, processed_pages, successful, needs_review, failed, status)
-        VALUES (?, ?, ?, ?, 0, 0, 0, 0, 'PENDING')
-        """, (batch_id, os.path.basename(bulk_path), bulk_path, req.student_count))
+        INSERT INTO batches (id, filename, file_path, total_pages, processed_pages, successful, needs_review, failed, status, owner_email)
+        VALUES (?, ?, ?, ?, 0, 0, 0, 0, 'PENDING', ?)
+        """, (batch_id, os.path.basename(bulk_path), bulk_path, req.student_count, owner_email))
         conn.commit()
         conn.close()
         
@@ -1266,9 +1371,9 @@ def generate_test_data(req: TestGenerateRequest):
         conn = get_db_connection()
         cursor = conn.cursor()
         cursor.execute("""
-        INSERT INTO batches (id, filename, file_path, total_pages, processed_pages, successful, needs_review, failed, status)
-        VALUES (?, ?, ?, 1, 0, 0, 0, 0, 'PENDING')
-        """, (batch_id, sheet_fname, sheet_path))
+        INSERT INTO batches (id, filename, file_path, total_pages, processed_pages, successful, needs_review, failed, status, owner_email)
+        VALUES (?, ?, ?, 1, 0, 0, 0, 0, 'PENDING', ?)
+        """, (batch_id, sheet_fname, sheet_path, owner_email))
         conn.commit()
         conn.close()
         

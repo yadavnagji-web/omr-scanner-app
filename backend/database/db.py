@@ -103,6 +103,7 @@ def init_db():
         "ALTER TABLE exams ADD COLUMN owner_email TEXT DEFAULT 'yadavyuva57@gmail.com'",
         "ALTER TABLE scan_results ADD COLUMN exam_id INTEGER DEFAULT 1",
         "ALTER TABLE scan_results ADD COLUMN owner_email TEXT DEFAULT 'yadavyuva57@gmail.com'",
+        "ALTER TABLE batches ADD COLUMN owner_email TEXT DEFAULT 'yadavyuva57@gmail.com'",
     ]:
         try:
             cursor.execute(stmt)
@@ -160,6 +161,26 @@ def get_exam_by_id(exam_id: int):
     exam = cursor.fetchone()
     conn.close()
     return dict(exam) if exam else None
+
+
+def resolve_exam_for_owner(exam_id: Optional[int], owner_email: str) -> Dict[str, Any]:
+    """Return the requested exam if owned by owner_email, otherwise their default exam."""
+    clean_email = (owner_email or "").strip().lower()
+    if exam_id is not None:
+        conn = get_db_connection()
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT * FROM exams WHERE id = ? AND LOWER(COALESCE(owner_email, 'yadavyuva57@gmail.com')) = ?",
+            (exam_id, clean_email)
+        )
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            return dict(row)
+    default_exam = get_default_exam(clean_email)
+    if default_exam:
+        return default_exam
+    return create_class_for_owner(clean_email, "Class 1 (Default)")
 
 
 def get_classes_for_owner(owner_email: str) -> List[Dict[str, Any]]:
