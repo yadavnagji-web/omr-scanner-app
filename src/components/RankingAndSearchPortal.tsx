@@ -24,8 +24,10 @@ import { omrApi, formatMarks } from '../services/omrApi';
 const APPS_SCRIPT_CODE = `function doPost(e) {
   var data = JSON.parse(e.postData.contents);
   var sheets = SpreadsheetApp.getActiveSpreadsheet().getSheets();
+  var sheetByGid = {};
   var rollMap = {};
   sheets.forEach(function(sheet) {
+    sheetByGid[String(sheet.getSheetId())] = sheet;
     var values = sheet.getDataRange().getValues();
     for (var i = 0; i < values.length; i++) {
       var r = String(values[i][1] || "").trim();
@@ -34,8 +36,13 @@ const APPS_SCRIPT_CODE = `function doPost(e) {
   });
   var updated = 0;
   (data.rows || []).forEach(function(item) {
-    var target = rollMap[String(item.roll_no).trim()];
-    if (target) {
+    var target = null;
+    if (item.sheet_gid && item.row_index && sheetByGid[String(item.sheet_gid)]) {
+      target = { sheet: sheetByGid[String(item.sheet_gid)], row: Number(item.row_index) };
+    } else {
+      target = rollMap[String(item.roll_no).trim()] || rollMap[String(item.original_roll_no || "").trim()];
+    }
+    if (target && target.row > 0) {
       // ONLY updates Result columns N to T (14 to 20); existing data A to M is untouched!
       target.sheet.getRange(target.row, 14, 1, 7).setValues([[
         item.total_marks || 300,
@@ -152,8 +159,11 @@ export const RankingAndSearchPortal: React.FC<RankingAndSearchPortalProps> = ({
     setSyncing(true);
     setStatusMessage(null);
     try {
-      const res = await omrApi.syncSheet();
-      setStatusMessage(`✅ Google Sheet से ${res.synced} छात्रों का डेटा सिंक हो गया (${res.source})।`);
+      const res: any = await omrApi.syncSheet();
+      const dupNote = res.duplicates_count > 0
+        ? ` (${res.duplicates_count} डुप्लिकेट रोल नं. ऑटो-अपडेट किए गए)`
+        : '';
+      setStatusMessage(`✅ Google Sheet से सभी ${res.synced} छात्रों का डेटा सिंक हो गया${dupNote}।`);
       await loadAll();
     } catch (err: any) {
       setStatusMessage(`❌ सिंक त्रुटि: ${err.message}`);
@@ -701,6 +711,7 @@ export const RankingAndSearchPortal: React.FC<RankingAndSearchPortalProps> = ({
           if (!q) return true;
           return (
             String(s.roll_no || '').toLowerCase().includes(q) ||
+            String(s.original_roll_no || '').toLowerCase().includes(q) ||
             String(s.name || '').toLowerCase().includes(q) ||
             String(s.father_name || '').toLowerCase().includes(q) ||
             String(s.village || '').toLowerCase().includes(q)
@@ -772,7 +783,14 @@ export const RankingAndSearchPortal: React.FC<RankingAndSearchPortalProps> = ({
                 <tbody className="divide-y divide-slate-100">
                   {filteredStudents.map((s) => (
                     <tr key={s.roll_no} className="hover:bg-slate-50">
-                      <td className="p-3 font-black text-blue-700">{s.roll_no}</td>
+                      <td className="p-3 font-black text-blue-700">
+                        <div>{s.roll_no}</div>
+                        {s.original_roll_no && String(s.original_roll_no) !== String(s.roll_no) && (
+                          <div className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-1 py-0.5 mt-0.5 inline-block">
+                            पुराना: {s.original_roll_no}
+                          </div>
+                        )}
+                      </td>
                       <td className="p-3 font-bold text-slate-900">
                         {s.name}
                         <div className="sm:hidden text-[11px] text-slate-500 font-normal">{s.father_name}</div>

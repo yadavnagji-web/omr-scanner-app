@@ -103,6 +103,13 @@ def init_sheet_tables():
         """, (ADMIN_OWNER_EMAIL,))
         c.execute("DROP TABLE sheet_students")
         c.execute("ALTER TABLE sheet_students_v2 RENAME TO sheet_students")
+    # Safe additive migrations for existing DBs (never deletes any data)
+    c.execute("PRAGMA table_info(sheet_students)")
+    cols = [r["name"] for r in c.fetchall()]
+    if "original_roll_no" not in cols:
+        c.execute("ALTER TABLE sheet_students ADD COLUMN original_roll_no TEXT")
+    if "sheet_gid" not in cols:
+        c.execute("ALTER TABLE sheet_students ADD COLUMN sheet_gid TEXT")
     conn.commit()
     conn.close()
 
@@ -199,22 +206,69 @@ def _parse_int(val: Any) -> Optional[int]:
         return None
 
 
-def fetch_sheet_rows(sheet_id: str = DEFAULT_SHEET_ID) -> Tuple[List[List[str]], str]:
-    """Fetches raw rows from ALL tabs of a Google Sheet via gspread or public CSV fallback."""
+def _parse_indian_date_ms(val: Any) -> int:
+    s = str(val or "").strip()
+    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})(?:\s+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?", s)
+    if not m:
+        return 9999999999999
+    try:
+        dt = datetime(
+            int(m.group(3)), int(m.group(2)), int(m.group(1)),
+            int(m.group(4) or 0), int(m.group(5) or 0), int(m.group(6) or 0)
+        )
+        return int(dt.timestamp() * 1000)
+    except Exception:
+        return 9999999999999
+
+
+def _get_level_bucket(level_str: str, roll_str: str) -> str:
+    lvl = str(level_str or "").upper()
+    try:
+        num = int(str(roll_str or "").strip())
+    except Exception:
+        num = 0
+    if "LEVEL-1" in lvl or "LEVEL 1" in lvl or (1000 <= num < 2000):
+        return "Level-1"
+    if "LEVEL-2" in lvl or "LEVEL 2" in lvl or (2000 <= num < 3000):
+        return "Level-2"
+    if "LEVEL-3" in lvl or "LEVEL 3" in lvl or (3000 <= num < 4000):
+        return "Level-3"
+    return str(level_str or "DEFAULT").strip() or "DEFAULT"
+
+
+def fetch_sheet_records(sheet_id: str = DEFAULT_SHEET_ID) -> Tuple[List[Dict[str, Any]], str]:
+    """
+    Fetches all student records across ALL non-config tabs of a Google Sheet,
+    preserving each row's exact tab GID and 1-based row number within its tab.
+    """
     client = _get_gspread_client()
     if client:
         try:
             sh = client.open_by_key(sheet_id)
-            all_rows: List[List[str]] = []
+            records: List[Dict[str, Any]] = []
             for ws in sh.worksheets():
                 ws_rows = ws.get_all_values()
                 if not ws_rows:
                     continue
-                # Skip config/settings tabs (e.g. KEY, VALUE, UPDATED_AT)
                 if len(ws_rows[0]) < 4 and str(ws_rows[0][0]).strip().upper() == "KEY":
                     continue
-                all_rows.extend(ws_rows)
-            return all_rows, "gspread_all_tabs"
+                has_hdr = _looks_like_header(ws_rows[0])
+                start_i = 1 if has_hdr else 0
+                gid_str = str(getattr(ws, "id", "0"))
+                for r_i in range(start_i, len(ws_rows)):
+                    row = ws_rows[r_i]
+                    if len(row) < 4:
+                        continue
+                    raw_roll = str(row[1]).strip()
+                    if not raw_roll:
+                        continue
+                    records.append({
+                        "row": row,
+                        "row_index": r_i + 1,
+                        "sheet_gid": gid_str,
+                        "raw_roll": raw_roll,
+                    })
+            return records, "gspread_all_tabs"
         except Exception as e:
             print(f"[GoogleSheets] gspread read failed, falling back to CSV: {e}")
 
@@ -230,7 +284,7 @@ def fetch_sheet_rows(sheet_id: str = DEFAULT_SHEET_ID) -> Tuple[List[List[str]],
     except Exception:
         pass
 
-    all_rows: List[List[str]] = []
+    records = []
     for gid in gids:
         try:
             csv_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv&gid={gid}"
@@ -242,42 +296,153 @@ def fetch_sheet_rows(sheet_id: str = DEFAULT_SHEET_ID) -> Tuple[List[List[str]],
                 continue
             if len(tab_rows[0]) < 4 and str(tab_rows[0][0]).strip().upper() == "KEY":
                 continue
-            # If subsequent tab has a header row, skip its header row
-            if all_rows and _looks_like_header(tab_rows[0]):
-                tab_rows = tab_rows[1:]
-            all_rows.extend(tab_rows)
+            has_hdr = _looks_like_header(tab_rows[0])
+            start_i = 1 if has_hdr else 0
+            for r_i in range(start_i, len(tab_rows)):
+                row = tab_rows[r_i]
+                if len(row) < 4:
+                    continue
+                raw_roll = str(row[1]).strip()
+                if not raw_roll:
+                    continue
+                records.append({
+                    "row": row,
+                    "row_index": r_i + 1,
+                    "sheet_gid": str(gid),
+                    "raw_roll": raw_roll,
+                })
         except Exception:
             continue
 
-    return all_rows, "public_csv_all_tabs"
+    return records, "public_csv_all_tabs"
+
+
+def fetch_sheet_rows(sheet_id: str = DEFAULT_SHEET_ID) -> Tuple[List[List[str]], str]:
+    """Backwards-compatible helper returning raw student rows from ALL tabs."""
+    records, source = fetch_sheet_records(sheet_id)
+    return [r["row"] for r in records], source
+
+
+def resolve_duplicate_roll_numbers(records: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Non-destructively resolves duplicate roll numbers across levels (identical to gk-exam-portal):
+    - First student in each level keeps their original roll number.
+    - Any later student with the same/double roll number is kept (NEVER deleted/overwritten)
+      and allotted the next sequential roll number at the end of that level (max_roll + 1).
+    """
+    base_starts = {"Level-1": 1000, "Level-2": 2000, "Level-3": 3000}
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for rec in records:
+        row = rec["row"]
+        lvl_raw = str(row[2]).strip() if len(row) > 2 else ""
+        bucket_key = _get_level_bucket(lvl_raw, rec["raw_roll"])
+        buckets.setdefault(bucket_key, []).append(rec)
+
+    ordered_keys = [k for k in ("Level-1", "Level-2", "Level-3") if k in buckets] + [
+        k for k in sorted(buckets.keys()) if k not in ("Level-1", "Level-2", "Level-3")
+    ]
+
+    used_rolls_str = set()
+    used_rolls_int = set()
+    resolved: List[Dict[str, Any]] = []
+    reallotted_report: List[Dict[str, Any]] = []
+
+    for lvl_key in ordered_keys:
+        items = buckets[lvl_key]
+
+        def _sort_key(item: Dict[str, Any]):
+            raw_r = item["raw_roll"]
+            try:
+                rn = int(raw_r)
+            except Exception:
+                rn = 0
+            ts = item["row"][0] if item["row"] else ""
+            return (rn, item["row_index"], _parse_indian_date_ms(ts))
+
+        items.sort(key=_sort_key)
+
+        max_roll = base_starts.get(lvl_key, 0)
+        for it in items:
+            try:
+                rn = int(it["raw_roll"])
+                if rn > max_roll:
+                    max_roll = rn
+            except Exception:
+                pass
+
+        keepers: List[Dict[str, Any]] = []
+        moved_to_end: List[Dict[str, Any]] = []
+
+        for it in items:
+            raw_r = it["raw_roll"]
+            try:
+                rn = int(raw_r)
+            except Exception:
+                rn = 0
+
+            if rn > 0 and rn not in used_rolls_int and raw_r not in used_rolls_str:
+                used_rolls_int.add(rn)
+                used_rolls_str.add(raw_r)
+                rec_copy = dict(it)
+                rec_copy["resolved_roll"] = raw_r
+                rec_copy["original_roll"] = raw_r
+                keepers.append(rec_copy)
+            elif rn == 0 and raw_r and raw_r not in used_rolls_str:
+                used_rolls_str.add(raw_r)
+                rec_copy = dict(it)
+                rec_copy["resolved_roll"] = raw_r
+                rec_copy["original_roll"] = raw_r
+                keepers.append(rec_copy)
+            else:
+                max_roll += 1
+                while max_roll in used_rolls_int or str(max_roll) in used_rolls_str:
+                    max_roll += 1
+                new_roll_str = str(max_roll)
+                used_rolls_int.add(max_roll)
+                used_rolls_str.add(new_roll_str)
+                rec_copy = dict(it)
+                rec_copy["resolved_roll"] = new_roll_str
+                rec_copy["original_roll"] = raw_r
+                moved_to_end.append(rec_copy)
+                row = it["row"]
+                reallotted_report.append({
+                    "level": lvl_key,
+                    "old_roll": raw_r,
+                    "new_roll": new_roll_str,
+                    "name": str(row[3]).strip() if len(row) > 3 else "",
+                    "father_name": str(row[4]).strip() if len(row) > 4 else "",
+                    "village": str(row[10]).strip() if len(row) > 10 else "",
+                })
+
+        resolved.extend(keepers)
+        resolved.extend(moved_to_end)
+
+    return resolved, reallotted_report
 
 
 def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID, owner_email: str = ADMIN_OWNER_EMAIL) -> Dict[str, Any]:
-    """Pulls all student rows from Google Sheet into local SQLite mirror for owner_email."""
+    """Pulls ALL student rows from Google Sheet into local SQLite mirror without dropping duplicate roll numbers."""
     if not sheet_id:
         raise ValueError("इस अकाउंट के लिए कोई Google Sheet ID सेट नहीं है।")
     owner = (owner_email or ADMIN_OWNER_EMAIL).strip().lower()
-    rows, source = fetch_sheet_rows(sheet_id)
-    if not rows:
-        return {"synced": 0, "source": source, "students": []}
+    raw_records, source = fetch_sheet_records(sheet_id)
+    if not raw_records:
+        return {"synced": 0, "source": source, "students": [], "duplicates_reallotted": []}
 
-    has_header = _looks_like_header(rows[0])
-    start_idx = 1 if has_header else 0
+    resolved_records, reallotted_report = resolve_duplicate_roll_numbers(raw_records)
 
     conn = get_db_connection()
     c = conn.cursor()
     count = 0
 
-    for idx in range(start_idx, len(rows)):
-        row = rows[idx]
-        if len(row) < 4:
-            continue
-        roll_no = str(row[1]).strip()
-        if not roll_no:
-            continue
+    for rec in resolved_records:
+        row = rec["row"]
+        roll_no = rec["resolved_roll"]
+        original_roll_no = rec["original_roll"]
+        sheet_gid = rec["sheet_gid"]
+        sheet_row_num = rec["row_index"]
 
         padded = list(row) + [""] * max(0, 20 - len(row))
-        sheet_row_num = idx + 1
 
         total_marks = _parse_float(padded[13]) or 300.0
         marks = _parse_float(padded[14])
@@ -302,11 +467,13 @@ def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID, owner_email: str 
 
         c.execute("""
         INSERT INTO sheet_students (
-            owner_email, roll_no, row_index, timestamp, level, name, father_name, mother_name,
+            owner_email, roll_no, original_roll_no, sheet_gid, row_index, timestamp, level, name, father_name, mother_name,
             dob, student_class, mobile, block, village, payment, aadhaar,
             total_marks, marks, correct, wrong, percentage, rank, scan_status, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(owner_email, roll_no) DO UPDATE SET
+            original_roll_no=excluded.original_roll_no,
+            sheet_gid=excluded.sheet_gid,
             row_index=excluded.row_index,
             timestamp=excluded.timestamp,
             level=excluded.level,
@@ -328,7 +495,7 @@ def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID, owner_email: str 
             scan_status=CASE WHEN excluded.marks IS NOT NULL THEN excluded.scan_status ELSE sheet_students.scan_status END,
             updated_at=CURRENT_TIMESTAMP
         """, (
-            owner, roll_no, sheet_row_num,
+            owner, roll_no, original_roll_no, sheet_gid, sheet_row_num,
             padded[0].strip(), padded[2].strip(), padded[3].strip(),
             padded[4].strip(), padded[5].strip(), padded[6].strip(),
             padded[7].strip(), padded[8].strip(), padded[9].strip(),
@@ -339,7 +506,12 @@ def sync_students_from_sheet(sheet_id: str = DEFAULT_SHEET_ID, owner_email: str 
 
     conn.commit()
     conn.close()
-    return {"synced": count, "source": source, "has_header": has_header}
+    return {
+        "synced": count,
+        "source": source,
+        "duplicates_reallotted": reallotted_report,
+        "duplicates_count": len(reallotted_report),
+    }
 
 
 def get_student_by_roll(
@@ -449,7 +621,15 @@ def save_student_marks_to_sheet(
     if client and sheet_id and student and student.get("row_index"):
         try:
             sh = client.open_by_key(sheet_id)
-            ws = sh.get_worksheet(0)
+            target_gid = str(student.get("sheet_gid") or "").strip()
+            ws = None
+            if target_gid:
+                for w in sh.worksheets():
+                    if str(getattr(w, "id", "")) == target_gid:
+                        ws = w
+                        break
+            if ws is None:
+                ws = sh.get_worksheet(0)
             row_idx = int(student["row_index"])
             ws.update(
                 f"N{row_idx}:T{row_idx}",
@@ -462,6 +642,8 @@ def save_student_marks_to_sheet(
     elif script_url:
         ok, err = _push_rows_via_apps_script([{
             "roll_no": clean_roll,
+            "original_roll_no": student.get("original_roll_no") if student else clean_roll,
+            "sheet_gid": student.get("sheet_gid") if student else None,
             "row_index": student.get("row_index") if student else None,
             "total_marks": total_r,
             "marks": marks_r,
@@ -503,13 +685,16 @@ def push_all_rankings_to_google_sheet(
     if client and sheet_id:
         try:
             sh = client.open_by_key(sheet_id)
-            ws = sh.get_worksheet(0)
-            batch_data = []
+            ws_by_gid = {str(getattr(w, "id", "")): w for w in sh.worksheets()}
+            default_ws = sh.get_worksheet(0)
+            batches_by_gid: Dict[str, List[Dict[str, Any]]] = {}
+            total_updated = 0
             for s in students:
                 r_idx = s.get("row_index")
                 if not r_idx:
                     continue
-                batch_data.append({
+                gid_key = str(s.get("sheet_gid") or "")
+                batches_by_gid.setdefault(gid_key, []).append({
                     "range": f"N{r_idx}:T{r_idx}",
                     "values": [[
                         round(s.get("total_marks") or 300.0, 2),
@@ -521,13 +706,17 @@ def push_all_rankings_to_google_sheet(
                         s.get("scan_status", "PENDING")
                     ]]
                 })
-            if batch_data:
-                ws.batch_update(batch_data)
+            for gid_key, batch_data in batches_by_gid.items():
+                ws = ws_by_gid.get(gid_key) or default_ws
+                if batch_data:
+                    ws.batch_update(batch_data)
+                    total_updated += len(batch_data)
+            if total_updated > 0:
                 conn = get_db_connection()
                 conn.execute("UPDATE sheet_students SET synced_to_sheet = 1 WHERE owner_email = ? AND marks IS NOT NULL", (owner,))
                 conn.commit()
                 conn.close()
-            return {"pushed": True, "updated_rows": len(batch_data)}
+            return {"pushed": True, "updated_rows": total_updated}
         except Exception as e:
             return {"pushed": False, "reason": str(e)}
 
@@ -535,6 +724,8 @@ def push_all_rankings_to_google_sheet(
         payload = [
             {
                 "roll_no": s["roll_no"],
+                "original_roll_no": s.get("original_roll_no") or s["roll_no"],
+                "sheet_gid": s.get("sheet_gid"),
                 "row_index": s.get("row_index"),
                 "total_marks": round(s.get("total_marks") or 300.0, 2),
                 "marks": round(s["marks"], 2) if s.get("marks") is not None else "",
